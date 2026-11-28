@@ -1,5 +1,6 @@
 """Offline analysis of Collector 0.1 evidence; no runtime access or public data publication."""
 import collections
+import semantic_v03
 import hashlib
 import json
 import math
@@ -148,18 +149,24 @@ def analyse(c, write):
     for source,member,h,kind in obs:
         index[source][member].add(h)
     manifests=[]
-    seen=set()
+    seen=set(); decoded_nodes={}; semantic=semantic_v03.Evidence()
     for source,member,h,kind in obs:
         c.check()
         if kind=="game_definition_private":
-            if h in seen:continue
-            seen.add(h)
-            try:
-                fmt,node=decode(c.read_object(h))
-                t[fmt]+=1
-                write(c.root/"decoded"/h[:2]/(h+".json"),json.dumps(node,ensure_ascii=True,allow_nan=False).encode())
-            except Exception as e:
-                t["undecoded"]+=1;errors["decode:"+type(e).__name__+":"+str(e)[:100]]+=1;continue
+            if h in decoded_nodes:
+                node=decoded_nodes[h]
+            elif h in seen:
+                continue
+            else:
+                seen.add(h)
+                try:
+                    fmt,node=decode(c.read_object(h))
+                    t[fmt]+=1
+                    write(c.root/"decoded"/h[:2]/(h+".json"),json.dumps(node,ensure_ascii=True,allow_nan=False).encode())
+                    decoded_nodes[h]=node
+                except Exception as e:
+                    t["undecoded"]+=1;errors["decode:"+type(e).__name__+":"+str(e)[:100]]+=1;continue
+            semantic.add(member,h,node)
             # Only nation vehicle files; exclude list.xml and component tables.
             p=PurePosixPath(member.lower())
             parts=p.parts
@@ -274,14 +281,15 @@ def analyse(c, write):
                          "linked_derivative_manifests":[h for h,_,_,_ in linked],
                          "catalogue_coverage":coverage,"vehicle_classification":dict(cls),
                          "audit_observations":dict(observations),"reported_audit_field_errors":dict(unresolved),
-                         "definition_comparison":dict(cmp)})
+                         "definition_comparison":dict(cmp),
+                         "semantic_comparison":semantic_v03.summarize(semantic,c,catrows,linked,m.get("game_version"))})
         references.append({"base_manifest_sha256":base_h,"game_version":m.get("game_version"),"vehicles":refs})
-    result={"collector_version":"0.2.0","stored_observations":len(obs),"definition_files":dict(t),
+    result={"collector_version":"0.3.0","stored_observations":len(obs),"definition_files":dict(t),
             "unique_vehicle_definition_names":len(defs),"verified_manifests":len(verified),
             "base_generations":versions,"unlinked_derivative_manifests":sum(not any(dm.get("game_version")==m.get("game_version") and dm.get("base_checksums")==hsh for m,hsh,_ in base_sets.values()) for _,dm,_,_ in derivatives),
             "comparison_examples":conflict_examples,"remaining_questions":GAPS,
             "errors":dict(errors),"limitations":["Game definition bytes may be from a different game build; name and level comparisons are candidates, not verified same-version replacements.",
-            "Only level is compared semantically in this first pass; other decoded fields retained locally for mapping.",
+            "Legacy name comparison retained for continuity; semantic_comparison compares national list tiers, base prices, selected vehicle and shared module fields. Not all effects/relationships are mapped.",
             "Field presence and raw error labels are not completeness or applicability proof.",
             "No missing values are invented. No published static pack; reference export is deliberately narrow."]}
     write(c.root/"analysis.json",json.dumps(result,indent=2,ensure_ascii=True,allow_nan=False).encode())
@@ -292,6 +300,7 @@ def catalogue_categories():
     return ("vehicles","guns","turrets","chassis","engines","radios","ammunition","equipment","consumables","crew_perks","crew_books","maps","boosters","camouflage","styles")
 
 def self_test():
+    semantic_v03.self_test(decode)
     # Independent explicit binary fixture with one string, integer and float leaf.
     raw=MAGIC+b"\0"+b"level\0name\0speed\0\0"+struct.pack("<HI",3,0x10000000)+struct.pack("<HI",0,0x20000001)+struct.pack("<HI",1,0x10000005)+struct.pack("<HI",2,0x30000009)+b"\x05test"+struct.pack("<f",12.5)
     fmt,node=decode(raw)
