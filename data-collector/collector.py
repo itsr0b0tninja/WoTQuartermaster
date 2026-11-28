@@ -1,4 +1,4 @@
-"""WoTQuartermaster Data Collector 0.3.0. Local evidence only."""
+"""WoTQuartermaster Data Collector 0.4.0. Local evidence only."""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,7 @@ import zipfile
 import analysis_v02
 from pathlib import Path, PurePosixPath
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 MAX_BYTES = 128 * 1024 * 1024
 MAX_RUN_BYTES = 4 * 1024**3
 CATEGORIES = ("vehicles", "guns", "turrets", "chassis", "engines", "radios",
@@ -354,7 +354,7 @@ class Collector:
                   "coverage_plan":PLAN,
                   "limitations":["Verified file integrity is not complete game-mechanic coverage.",
                                  "Unlinked generations must not be merged as a baseline.",
-                                 "No static pack or new native mod in 0.3.0.",
+                                 "No static pack or new native mod in 0.4.0.",
                                  "All raw evidence is private until reviewed and sanitized."]}
         atomic(self.root/"coverage.json", json.dumps(result,indent=2,ensure_ascii=True).encode())
         return result
@@ -454,7 +454,7 @@ def gui(smoke=False):
     status = tk.StringVar(value="Ready. Select existing exports or game installation.")
     frame = ttk.Frame(win,padding=12)
     frame.pack(fill="both",expand=True)
-    ttk.Label(frame,text="WoTQuartermaster Data Collector 0.3.0",font=("Segoe UI",16,"bold")).pack(anchor="w")
+    ttk.Label(frame,text="WoTQuartermaster Data Collector 0.4.0",font=("Segoe UI",16,"bold")).pack(anchor="w")
     ttk.Label(frame,text="Development evidence only · no game or Quartermaster changes").pack(anchor="w",pady=(0,8))
     listing = tk.Listbox(frame,height=5)
     listing.pack(fill="x")
