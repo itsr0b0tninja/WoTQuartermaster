@@ -1,4 +1,4 @@
-"""WoTQuartermaster Data Collector 0.1.0. Local evidence only."""
+"""WoTQuartermaster Data Collector 0.2.0. Local evidence only."""
 import argparse
 import hashlib
 import json
@@ -11,9 +11,10 @@ import tempfile
 import threading
 import time
 import zipfile
+import analysis_v02
 from pathlib import Path, PurePosixPath
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 MAX_BYTES = 128 * 1024 * 1024
 MAX_RUN_BYTES = 4 * 1024**3
 CATEGORIES = ("vehicles", "guns", "turrets", "chassis", "engines", "radios",
@@ -353,7 +354,7 @@ class Collector:
                   "coverage_plan":PLAN,
                   "limitations":["Verified file integrity is not complete game-mechanic coverage.",
                                  "Unlinked generations must not be merged as a baseline.",
-                                 "No static pack or new native mod in 0.1.0.",
+                                 "No static pack or new native mod in 0.2.0.",
                                  "All raw evidence is private until reviewed and sanitized."]}
         atomic(self.root/"coverage.json", json.dumps(result,indent=2,ensure_ascii=True).encode())
         return result
@@ -385,6 +386,7 @@ def portable_root():
             else Path(__file__).resolve().parent) / "collector-data"
 
 def self_test():
+    analysis_v02.self_test()
     with tempfile.TemporaryDirectory() as t:
         root = Path(t)
         data = {"vehicle_id":1,"status":"partial","field_errors":{"xphysics":"ValueError"}}
@@ -443,11 +445,16 @@ def gui(smoke=False):
     stop = threading.Event()
     active = False
     chosen = []
-    game_root = tk.StringVar()
+    settings = {}
+    try:
+        settings = parse((portable_root()/"settings.json").read_bytes())
+    except Exception: pass
+    game_root = tk.StringVar(value=settings.get("game_folder",""))
+    qm_root = tk.StringVar(value=settings.get("quartermaster_folder",""))
     status = tk.StringVar(value="Ready. Select existing exports or game installation.")
     frame = ttk.Frame(win,padding=12)
     frame.pack(fill="both",expand=True)
-    ttk.Label(frame,text="WoTQuartermaster Data Collector 0.1.0",font=("Segoe UI",16,"bold")).pack(anchor="w")
+    ttk.Label(frame,text="WoTQuartermaster Data Collector 0.2.0",font=("Segoe UI",16,"bold")).pack(anchor="w")
     ttk.Label(frame,text="Development evidence only · no game or Quartermaster changes").pack(anchor="w",pady=(0,8))
     listing = tk.Listbox(frame,height=5)
     listing.pack(fill="x")
@@ -467,6 +474,11 @@ def gui(smoke=False):
         chosen.clear(); listing.delete(0,"end")
     button(row,"Clear selection",clear)
     row = ttk.Frame(frame); row.pack(fill="x",pady=4)
+    ttk.Label(row,text="Quartermaster folder:").pack(side="left")
+    qe=ttk.Entry(row,textvariable=qm_root);qe.pack(side="left",fill="x",expand=True,padx=5)
+    controls.append(qe)
+    button(row,"Browse",lambda:qm_root.set(filedialog.askdirectory()))
+    row = ttk.Frame(frame); row.pack(fill="x",pady=4)
     ttk.Label(row,text="Game folder (optional):").pack(side="left")
     entry=ttk.Entry(row,textvariable=game_root);entry.pack(side="left",fill="x",expand=True,padx=5)
     controls.append(entry)
@@ -475,7 +487,7 @@ def gui(smoke=False):
     ttk.Label(frame,textvariable=status,wraplength=780).pack(anchor="w")
     log=tk.Text(frame,height=14,wrap="word",state="disabled");log.pack(fill="both",expand=True)
     row=ttk.Frame(frame);row.pack(fill="x",pady=8)
-    def worker(paths, game, dest):
+    def worker(paths, game, dest, qm, mode):
         c=None
         try:
             c=Collector(portable_root(),lambda s:q.put(("log",s)),stop.is_set)
@@ -483,12 +495,18 @@ def gui(smoke=False):
                 c.export(dest)
                 q.put(("log","Private archive exported: "+dest))
             else:
-                for p in paths:
-                    c.collect(p)
-                if game:
-                    c.game(game)
-                r=c.report()
-                q.put(("log",json.dumps(r,indent=2,ensure_ascii=True)))
+                if mode=="collect":
+                    if qm:
+                        discovered=analysis_v02.discover(qm)
+                        if not discovered:c.warn("No known Quartermaster export folders found")
+                        for p in discovered:
+                            c.notify("Discovered "+str(p));c.collect(p)
+                    for p in paths:c.collect(p)
+                    if game:c.game(game)
+                    c.report()
+                c.notify("Analysing saved evidence...")
+                r=analysis_v02.analyse(c,atomic)
+                q.put(("log","Analysis finished. See analysis.json and reference-preview.json.\n"+json.dumps({"definition_files":r["definition_files"],"verified_manifests":r["verified_manifests"],"base_generations":len(r["base_generations"]),"errors":r["errors"]},indent=2)))
             q.put(("done","Finished"))
         except Exception as e:
             if c and not dest:
@@ -496,22 +514,26 @@ def gui(smoke=False):
             q.put(("done",str(e)))
         finally:
             if c:c.close()
-    def begin(dest=None):
+    def begin(dest=None,mode="analyse"):
         nonlocal active
         if active:return
-        if not dest and not chosen and not game_root.get():
+        if not dest and mode=="collect" and not chosen and not game_root.get() and not qm_root.get():
             messagebox.showinfo("Choose a source","Add exports or select a game folder.");return
+        if not dest:
+            try: atomic(portable_root()/"settings.json",canonical({"game_folder":game_root.get(),"quartermaster_folder":qm_root.get()}))
+            except Exception as e: messagebox.showerror("Settings",str(e));return
         active=True;stop.clear()
         for b in controls:b.configure(state="disabled")
         stop_btn.configure(state="normal")
         status.set("Collecting / validating..." if not dest else "Exporting private evidence...")
         bar.start(12)
-        threading.Thread(target=worker,args=(list(chosen),game_root.get(),dest),daemon=True).start()
+        threading.Thread(target=worker,args=(list(chosen),game_root.get(),dest,qm_root.get(),mode),daemon=True).start()
     def export():
         if not messagebox.askyesno("Private evidence","This archive may contain account information and game files. Keep it private. Export locally?"):return
         dest=filedialog.asksaveasfilename(defaultextension=".zip",initialfile="WoTQM-private-evidence.zip")
         if dest:begin(dest)
-    button(row,"Collect",begin)
+    button(row,"Analyse saved data",begin)
+    button(row,"Collect + analyse",lambda:begin(mode="collect"))
     stop_btn=ttk.Button(row,text="Stop",command=stop.set,state="disabled");stop_btn.pack(side="left",padx=5)
     button(row,"Export private evidence",export)
     def open_data():
@@ -546,16 +568,21 @@ def main():
     p.add_argument("--ui-smoke",action="store_true")
     p.add_argument("--source",action="append",default=[])
     p.add_argument("--game")
+    p.add_argument("--quartermaster")
+    p.add_argument("--analyse",action="store_true")
     p.add_argument("--output")
     args=p.parse_args()
     if args.self_test:self_test();return
     if args.ui_smoke:gui(True);return
-    if args.source or args.game:
+    if args.source or args.game or args.analyse or args.quartermaster:
         c=Collector(Path(args.output) if args.output else portable_root())
         try:
+            if args.quartermaster:
+                for x in analysis_v02.discover(args.quartermaster):c.collect(x)
             for x in args.source:c.collect(x)
             if args.game:c.game(args.game)
-            c.report()
+            if not args.analyse or args.source or args.game or args.quartermaster:c.report()
+            analysis_v02.analyse(c,atomic)
         finally:c.close()
     else:gui()
 

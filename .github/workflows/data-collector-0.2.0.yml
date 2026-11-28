@@ -1,0 +1,48 @@
+name: Data Collector 0.2.0 independent build
+on:
+  push:
+    branches: [data-collector]
+    paths:
+      - 'data-collector/**'
+      - '.github/workflows/data-collector-0.2.0.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Source tests
+        run: python data-collector/collector.py --self-test
+      - name: Compile Windows application
+        run: |
+          python -m pip install pyinstaller==6.11.1
+          python -m PyInstaller --noconfirm --onefile --windowed --name WoTQuartermaster-DataCollector data-collector/collector.py
+      - name: Compiled self-test and UI smoke
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path dist/WoTQuartermaster-DataCollector.exe).Path
+          foreach ($arg in @('--self-test','--ui-smoke')) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arg -PassThru
+            if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "Timed out: $arg" }
+            if ($p.ExitCode -ne 0) { throw "Failed $arg : $($p.ExitCode)" }
+          }
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  WoTQuartermaster-DataCollector.exe" | Out-File dist/WoTQuartermaster-DataCollector.sha256.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-collector-0.2.0
+          path: dist/*
+      - name: Publish separate prerelease
+        if: github.ref == 'refs/heads/data-collector'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create data-collector-v0.2.0 dist/WoTQuartermaster-DataCollector.exe dist/WoTQuartermaster-DataCollector.sha256.txt --target "$env:GITHUB_SHA" --prerelease --latest=false --title "WoTQuartermaster Data Collector 0.2.0" --notes "Offline analysis of saved evidence, packed/plain XML decoding, automatic export discovery, linked manifests, coverage and narrow reference preview. No production changes. Live validation required."
+          if ($LASTEXITCODE -ne 0) { throw "Release creation failed" }
