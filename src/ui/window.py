@@ -70,7 +70,7 @@ class Window(QMainWindow):
         p=self.game.text().strip()
         if p and game_candidate(p) is None: QMessageBox.warning(self,'Game folder','Select a folder containing WorldOfTanks.exe and version.xml, or leave empty.'); return
         try:
-            self.settings.update(game_path=p,**{k:'yes' if v.isChecked() else 'no' for k,v in self.checks.items() if v.isEnabled()}); self.log.normal('Core','SETTINGS_SAVED','Application settings saved'); self.events.emit('settings_changed',None); self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.settings.flag('always_on_top')); self.show(); self.statusBar().showMessage('Settings saved',3000)
+            self.settings.update(game_path=p,**{k:'yes' if v.isChecked() else 'no' for k,v in self.checks.items() if v.isEnabled()}); self.log.normal('Core','SETTINGS_SAVED','Application settings saved'); self.events.emit('settings_changed',None); self.apply_topmost(); self.statusBar().showMessage('Settings saved',3000)
         except (OSError,ValueError) as e:self.log.error('Core','SETTINGS_SAVE_FAILED','Settings not saved',exception=e); QMessageBox.warning(self,'Settings not saved',str(e))
     def diagnostics(self,l):
         l.addWidget(label('Diagnostics · local log viewer','muted'))
@@ -172,15 +172,32 @@ class Window(QMainWindow):
         delay='Measuring…' if d['ui_delay_ms'] is None else f"{d['ui_delay_ms']} ms"
         self.health_label.setText(f"Core running · Logging {d['logging']}\nCPU {cpu}    RAM {ram}    UI delay {delay}\nBackground tasks: {d['tasks']}")
         if self.stack.currentWidget()==self.pages['Data Manager']:self.refresh_logs()
+    def apply_topmost(self):
+        flag=Qt.WindowType.WindowStaysOnTopHint
+        desired=self.settings.flag('always_on_top')
+        if bool(self.windowFlags() & flag)==desired:return
+        state=self.windowState()
+        self.setWindowFlag(flag,desired)
+        self.setWindowState(state)
+        self.show()
     def restore_window(self):
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.settings.flag('always_on_top'))
+        restored=False
         if self.settings.flag('remember_window'):
             geometry=self.settings.values['geometry']
-            if geometry:self.restoreGeometry(QByteArray.fromBase64(geometry.encode('ascii',errors='ignore')))
+            if geometry:restored=self.restoreGeometry(QByteArray.fromBase64(geometry.encode('ascii',errors='ignore')))
             if not any(self.frameGeometry().intersects(s.availableGeometry()) for s in QApplication.screens()): self.move(QApplication.primaryScreen().availableGeometry().topLeft())
-            if self.settings.flag('maximized'):self.setWindowState(self.windowState()|Qt.WindowState.WindowMaximized)
+        self.log.debug('UI','WINDOW_GEOMETRY_RESTORED',f'Geometry restored={restored}')
+    def show_restored(self):
+        maximized=self.settings.flag('remember_window') and self.settings.flag('maximized')
+        if maximized:self.showMaximized()
+        else:self.showNormal()
+        QTimer.singleShot(0,self,lambda:self.log.debug('UI','WINDOW_STATE_RESTORED',f'Requested maximized={maximized}; actual maximized={self.isMaximized()}'))
     def closeEvent(self,event):
         try:
-            if self.settings.flag('remember_window'):self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if self.isMaximized() else 'no')
-        except OSError as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
+            if self.settings.flag('remember_window'):
+                maximized=bool(self.windowState() & Qt.WindowState.WindowMaximized)
+                self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if maximized else 'no')
+                self.log.debug('UI','WINDOW_STATE_SAVED',f'Maximized={maximized}')
+        except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
         self.timer.stop(); self.latency.stop(); event.accept()

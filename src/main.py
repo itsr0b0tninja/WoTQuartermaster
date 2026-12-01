@@ -27,7 +27,7 @@ def main(argv=None):
             log.crash(exc); app.exit(1)
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
-            window=Window(paths,settings,log,tasks,events,health); window.show()
+            window=Window(paths,settings,log,tasks,events,health); window.show_restored()
             if args.smoke_test:
                 def smoke():
                     window.navigate('Settings'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True); window.close()
