@@ -12,11 +12,11 @@ from concurrent.futures import Future
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 'A-v0.1.0'
+VERSION = 'A-v0.1.1'
 FOLDERS = ('modules', 'components', 'database', 'assets', 'cache', 'updates', 'backups', 'logs')
 DEFAULTS = dict(game_path='', remember_window='yes', maximized='no', geometry='',
                 always_on_top='no', auto_switch='yes', follow_vehicle='yes',
-                update_checks='yes', third_party_modules='no', log_mode='Debug', theme='dark')
+                update_checks='yes', third_party_modules='no', safe_modules='no', log_mode='Debug', theme='dark')
 BOOL_KEYS = {k for k, v in DEFAULTS.items() if v in ('yes', 'no')}
 MODES = ('Normal', 'Error', 'Debug', 'Trace')
 
@@ -24,7 +24,7 @@ MODES = ('Normal', 'Error', 'Debug', 'Trace')
 def atomic_text(path: Path, value: str):
     fd, name = tempfile.mkstemp(prefix='.' + path.name + '-', dir=path.parent)
     try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='') as f:
             f.write(value)
             f.flush()
             os.fsync(f.fileno())
@@ -116,6 +116,10 @@ class Events:
     """Main-thread delivery; failing subscribers cannot stop other subscribers."""
     def __init__(self, logger): self.logger, self.handlers = logger, {}
     def subscribe(self, name, callback): self.handlers.setdefault(name, []).append(callback)
+    def unsubscribe(self, name, callback):
+        handlers=self.handlers.get(name,[])
+        if callback in handlers: handlers.remove(callback)
+        if not handlers:self.handlers.pop(name,None)
     def emit(self, name, value=None):
         for callback in tuple(self.handlers.get(name, ())):
             try: callback(value)

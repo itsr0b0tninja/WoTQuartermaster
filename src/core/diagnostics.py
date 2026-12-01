@@ -45,6 +45,7 @@ class Diagnostics:
         self.path = self.root/'quartermaster.log'
         if self.path.is_symlink(): raise ValueError('Unsafe log file')
         self.session = uuid4().hex; self.mode = mode; self.previous = 'Debug' if mode=='Trace' else mode
+        self.module_modes = {}
         self.trace_until = time.monotonic()+1800 if mode=='Trace' else None
         self.max_bytes, self.total_bytes, self.days = max_bytes, total_bytes, days
         self.q = queue.Queue(capacity); self.lock = threading.RLock(); self.recent = deque(maxlen=2000)
@@ -64,13 +65,27 @@ class Diagnostics:
         with self.lock:
             if self.trace_until is not None and time.monotonic()>=self.trace_until:
                 self.set_mode(self.previous)
-    def record(self, level, component, code, message, *, operation=None, duration_ms=None, exception=None, fatal=False, context=None, force=False):
+    def set_component_mode(self, component, mode=None, seconds=1800):
+        if mode is not None and mode not in MODES: raise ValueError('Invalid log mode')
+        if not component.startswith('Module:'): raise ValueError('Expected module component')
+        with self.lock:
+            if mode is None:self.module_modes.pop(component,None)
+            else:self.module_modes[component]=(mode,time.monotonic()+max(0,min(seconds,1800)))
+        self.normal('Core','MODULE_LOG_MODE',f'{component}: {mode or "Inherit"}',force=True)
+    def component_mode(self, component):
+        with self.lock:
+            override=self.module_modes.get(component)
+            if override and time.monotonic()>=override[1]:
+                self.module_modes.pop(component,None); override=None
+            return override[0] if override else self.mode
+    def record(self, level, component, code, message, *, operation=None, duration_ms=None, exception=None, fatal=False, context=None, force=False, component_version=None):
         self.expire_trace()
         with self.lock:
             if not self.accepting: return
-            if not force and level not in CAPTURE[self.mode]: return
+            if not force and level not in CAPTURE[self.component_mode(component)]: return
             record=dict(time=datetime.now(timezone.utc).isoformat(timespec='milliseconds'), session=self.session, level=level,
                         component=clean(component), version=VERSION, event=clean(code), operation=clean(operation or uuid4().hex), message=clean(message))
+            if component_version is not None: record['component_version']=clean(component_version)
             if duration_ms is not None: record['duration_ms']=duration_ms
             if fatal: record['fatal']=True
             if context: record['context']={k:clean(v) for k,v in context.items() if k in CONTEXT_KEYS}
@@ -225,7 +240,7 @@ class Diagnostics:
         selected=self.records() if records is None else list(records)
         lines.append('Latest entries (maximum 1,000):')
         for r in selected[-1000:]:
-            lines.append(' | '.join(clean(r.get(k,'')) for k in ('time','session','level','component','version','event','operation','message')))
+            lines.append(' | '.join(clean(r.get(k,'')) for k in ('time','session','level','component','version','component_version','event','operation','message')))
             for key in ('context','duration_ms','exception','repeat_count','fatal'):
                 if key in r:
                     value=r[key]

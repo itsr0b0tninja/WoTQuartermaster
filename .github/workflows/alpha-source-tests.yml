@@ -1,0 +1,38 @@
+name: Alpha source verification (no executable build)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-source-tests.yml']
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install runtime dependencies
+        run: |
+          python -m pip install -r requirements-alpha.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip freeze
+      - name: Cumulative source regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Native Windows window-state regression
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m unittest discover -s tests -p test_window_state.py -v
+      - name: Source startup and navigation
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "qm-source-$([guid]::NewGuid())"
+          python alpha_main.py --root "$root" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw 'Source smoke failed' }
+          if (!(Test-Path "$root/settings.ini") -or (Test-Path "$root/.running")) { throw 'Source lifecycle failed' }
+          if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Smoke marker missing' }

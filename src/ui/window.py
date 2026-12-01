@@ -6,21 +6,24 @@ from queue import Full
 from PySide6.QtCore import Qt, QTimer, QByteArray
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QButtonGroup,QScrollArea,QFrame,QLineEdit,QCheckBox,QComboBox,QFileDialog,QMessageBox,QPlainTextEdit,QDialog,QDialogButtonBox,QInputDialog,QApplication)
+from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QButtonGroup,QScrollArea,QFrame,QLineEdit,QCheckBox,QComboBox,QFileDialog,QMessageBox,QPlainTextEdit,QDialog,QDialogButtonBox,QInputDialog,QApplication,QListWidget,QListWidgetItem)
 from ..core.foundation import VERSION,MODES,detect_game,game_candidate,atomic_text
+from ..core.modules import Runtime,ModuleStore,Package,EXAMPLE,OFFICIAL,read_limited,ModuleUnavailable
 
-GROUPS=(('',('Overview','General Settings')),('PLAYER',('Garage','Crew','Depot','Research')),('ADVISORS',('Playstyles','Performance','Finance','Progression','Configuration','Tactics')),('BATTLE',('Map atlas','Battle')),('SYSTEM',('Data Manager','Settings','Updates')))
+GROUPS=(('',('Overview','General Settings')),('PLAYER',('Garage','Crew','Depot','Research')),('ADVISORS',('Playstyles','Performance','Finance','Progression','Configuration','Tactics')),('BATTLE',('Map atlas','Battle')),('SYSTEM',('Data Manager','Modules','Settings','Updates')))
 MILESTONES={'General Settings':'A-v0.1.2 / A-v0.2.x','Garage':'A-v0.3.x','Crew':'A-v0.3.x','Depot':'A-v0.3.x','Research':'A-v0.3.x','Playstyles':'Separate design review','Performance':'A-v0.4.x','Finance':'A-v0.5.x','Progression':'A-v0.6.x','Configuration':'A-v0.7.x','Tactics':'A-v0.8.x','Map atlas':'A-v0.8.x','Battle':'A-v0.8.x','Updates':'A-v0.1.4'}
 STYLE='''QWidget {background:#191c20;color:#e2e5e8;font-size:13px;} QFrame#header,QFrame#sidebar {background:#25292d;} QLabel#heading {font-size:20px;font-weight:600;} QLabel#muted {color:#a7afb7;} QPushButton {background:#30363c;border:1px solid #424951;border-radius:4px;padding:6px 10px;} QPushButton:checked {background:#52533e;color:#fff1be;} QPushButton:hover {background:#3e454c;} QPushButton:disabled {color:#767c83;} QLineEdit,QComboBox,QPlainTextEdit {background:#111417;border:1px solid #49515a;border-radius:3px;padding:4px;}'''
 
 def label(text, name=None):
-    l=QLabel(text); l.setWordWrap(True)
+    l=QLabel(text); l.setTextFormat(Qt.TextFormat.PlainText); l.setWordWrap(True)
     if name:l.setObjectName(name)
     return l
 
 class Window(QMainWindow):
-    def __init__(self, paths, settings, log, tasks, events, health):
+    def __init__(self, paths, settings, log, tasks, events, health, runtime=None):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
+        self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
+        self.owns_runtime=runtime is None; self.module_widgets={}; self.module_rows=None
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
         # overrides SW_SHOWMAXIMIZED with SW_SHOWNOACTIVATE in Qt's show_sys().
@@ -37,7 +40,15 @@ class Window(QMainWindow):
                 if name=='Overview': self.overview(pl)
                 elif name=='Settings': self.app_settings(pl)
                 elif name=='Data Manager': self.diagnostics(pl)
+                elif name=='Modules': self.modules_page(pl)
+                elif name in self.runtime.pages: pass
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
+        extensions=[name for name in self.runtime.pages if name not in self.pages]
+        if extensions:
+            sl.addWidget(label('EXTENSIONS','muted'))
+            for name in extensions:
+                b=QPushButton(name); b.setCheckable(True); self.group.addButton(b); sl.addWidget(b); self.nav[name]=b; b.clicked.connect(lambda _,n=name:self.navigate(n))
+                page=QWidget(); pl=QVBoxLayout(page); pl.addWidget(label(name,'heading')); self.pages[name]=page; self.stack.addWidget(page)
         sl.addStretch(); layout.addWidget(label('ALPHA · Local data only','muted')); self.navigate('Overview'); self.restore_window()
         self.latency=QTimer(self); self.latency.setTimerType(Qt.TimerType.PreciseTimer); self.latency.timeout.connect(health.tick); self.latency.start(100)
         self.timer=QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(2000)
@@ -47,17 +58,131 @@ class Window(QMainWindow):
         self.refresh()
         for warning in settings.warnings: self.statusBar().showMessage(warning); log.error('Core','SETTINGS_INVALID',warning)
     def navigate(self,name):
+        if name in self.runtime.pages:self.ensure_module_page(name)
         self.stack.setCurrentWidget(self.pages[name]); self.nav[name].setChecked(True); self.log.debug('UI','NAVIGATION',name)
         if name=='Data Manager': self.refresh_logs()
+        if name=='Modules': self.refresh_modules()
     def overview(self,l):
         l.addWidget(label('No account connected','heading')); l.addWidget(label('Credits —    Free XP —    Gold —    Bonds —','muted')); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
-        l.addWidget(label('Modules: not installed\nDatabase: not initialised\nConnector: not installed\nBackups: not available','muted'))
+        self.module_health=label(self.runtime.summary(),'muted'); l.addWidget(self.module_health)
+        l.addWidget(label('Database: not initialised\nConnector: not installed\nBackups: not available','muted'))
         b=QPushButton('Open diagnostics'); b.clicked.connect(lambda:self.navigate('Data Manager')); l.addWidget(b); l.addStretch()
+    def modules_page(self,l):
+        l.addWidget(label('Local module management · Alpha API 1','muted'))
+        l.addWidget(label('Install, enable, disable and remove modules here. Changes take effect at the next launch. Online updates and automatic restart arrive in A-v0.1.4.'))
+        self.module_status=label(''); l.addWidget(self.module_status)
+        self.module_list=QListWidget(); l.addWidget(self.module_list,1)
+        self.module_list.currentItemChanged.connect(lambda *_:self.module_selection())
+        self.module_details=QPlainTextEdit(); self.module_details.setReadOnly(True); self.module_details.setMaximumHeight(130); l.addWidget(self.module_details)
+        row=QHBoxLayout()
+        for title,fn in [('Install from file',self.install_module),('Install example',self.install_example),('Export example',self.export_example)]:
+            b=QPushButton(title); b.clicked.connect(fn); row.addWidget(b)
+        l.addLayout(row); row=QHBoxLayout(); self.module_enable=QPushButton('Enable / disable'); self.module_enable.clicked.connect(self.toggle_module); row.addWidget(self.module_enable)
+        self.module_remove=QPushButton('Remove'); self.module_remove.clicked.connect(self.remove_module); row.addWidget(self.module_remove); l.addLayout(row)
+        self.third_party=QCheckBox('Allow third-party modules (full application permissions)'); self.third_party.setChecked(self.settings.flag('third_party_modules')); self.third_party.toggled.connect(self.change_third_party); l.addWidget(self.third_party)
+        self.safe_modules=QCheckBox('Start next session with all external modules disabled'); self.safe_modules.setChecked(self.settings.flag('safe_modules')); self.safe_modules.toggled.connect(self.change_safe_modules); l.addWidget(self.safe_modules)
+        row=QHBoxLayout(); row.addWidget(label('Selected module logging (30 min)')); self.module_mode=QComboBox(); self.module_mode.addItems(['Inherit',*MODES]); self.module_mode.currentTextChanged.connect(self.change_module_mode); row.addWidget(self.module_mode); l.addLayout(row)
+        self.refresh_modules()
+    def selected_module(self):
+        item=self.module_list.currentItem(); return item.data(Qt.ItemDataRole.UserRole) if item else None
+    def refresh_modules(self):
+        if not hasattr(self,'module_list'):return
+        rt=self.runtime; store=rt.store; desired=store.entries; selected=self.selected_module(); rows=[]
+        for mid in sorted(set(rt.snapshot)|set(desired)):
+            current=rt.snapshot.get(mid); next_entry=desired.get(mid); state=rt.status.get(mid,'Not loaded')
+            pending=' · Pending removal' if next_entry is None else ' · Pending restart' if current!=next_entry else ''
+            p=rt.packages.get(mid); title=p.name if p else mid; ver=p.version if p else ''
+            rows.append((mid,f'{title} {ver} — {state}{pending}'))
+        key=(tuple(rows),store.error)
+        if key!=self.module_rows:
+            self.module_rows=key; self.module_list.blockSignals(True); self.module_list.clear()
+            for mid,text in rows:
+                item=QListWidgetItem(text); item.setData(Qt.ItemDataRole.UserRole,mid); self.module_list.addItem(item)
+                if mid==selected:self.module_list.setCurrentItem(item)
+            if self.module_list.currentItem() is None and rows:self.module_list.setCurrentRow(0)
+            self.module_list.blockSignals(False); self.module_selection()
+        pending=rt.pending() or rt.allow_third_party!=self.settings.flag('third_party_modules') or rt.safe!=self.settings.flag('safe_modules')
+        self.module_status.setText(rt.summary()+(' · Restart required for policy changes' if pending and not rt.pending() else '')+('\n'+store.error if store.error else ''))
+        mid=self.selected_module()
+        if mid:
+            mode=self.log.component_mode('Module:'+mid); override=self.log.module_modes.get('Module:'+mid)
+            self.module_mode.blockSignals(True); self.module_mode.setCurrentText(mode if override else 'Inherit'); self.module_mode.blockSignals(False)
+    def module_selection(self):
+        mid=self.selected_module(); rt=self.runtime; entry=rt.store.entries.get(mid); active=rt.snapshot.get(mid)
+        self.module_enable.setEnabled(entry is not None and not rt.store.error); self.module_remove.setEnabled(entry is not None and not rt.store.error); self.module_mode.setEnabled(mid in rt.packages)
+        self.module_enable.setText('Disable on restart' if entry and entry['enabled'] else 'Enable on restart')
+        details=[]
+        for title,e in [('Running snapshot',active),('Next launch',entry)]:
+            if not e:details.append(title+': not installed');continue
+            try:
+                p=rt.packages.get(mid) if title=='Running snapshot' else rt.store.read(mid,e)
+                if p is None:raise ValueError('Package unavailable')
+                details.append(f'{title}: {p.name} {p.version} · {"Bundled official" if p.digest in OFFICIAL else "Locally approved third-party"} · {"enabled" if e["enabled"] else "disabled"}\nSHA-256: {p.digest}\nDependencies: {p.dependencies or "None"}')
+            except Exception as exc:details.append(title+': '+str(exc))
+        self.module_details.setPlainText('\n'.join(details) if mid else 'No installed modules. Install the bundled example to test the engine.')
+    def module_action(self,fn):
+        try:
+            if fn() is False:return
+            self.module_rows=None; self.refresh_modules(); self.statusBar().showMessage('Module changes saved for next launch',4000)
+        except Exception as exc:
+            self.log.error('Modules','MANAGEMENT_FAILED','Module operation failed',exception=exc); QMessageBox.warning(self,'Module operation failed',str(exc))
+    def install_raw(self,raw):
+        p=Package.parse(raw); official=p.digest in OFFICIAL
+        if not official:
+            if not self.settings.flag('third_party_modules'):raise ValueError('Enable third-party modules first.')
+            if QMessageBox.question(self,'Approve third-party code',f'{p.name} {p.version}\nSHA-256: {p.digest}\nThis module runs Python with full application permissions. Only install code you trust. Approve these exact bytes?')!=QMessageBox.StandardButton.Yes:return False
+        if p.id in self.runtime.store.entries and self.runtime.store.entries[p.id]['sha256']!=p.digest:
+            if QMessageBox.question(self,'Replace module',f'Replace {p.id} with version {p.version} at the next launch?')!=QMessageBox.StandardButton.Yes:return False
+        self.runtime.store.install(raw,approved_digest=p.digest,allow_third_party=self.settings.flag('third_party_modules'))
+        try:self.runtime.store.prune(e['sha256'] for e in self.runtime.snapshot.values())
+        except OSError as exc:self.log.error('Modules','PACKAGE_CLEANUP_FAILED','Unreferenced package cleanup failed',exception=exc)
+        self.log.normal('Modules','INSTALL_STAGED',p.id+' '+p.version)
+    def install_module(self):
+        path,_=QFileDialog.getOpenFileName(self,'Install local module','','Quartermaster module (*.qmodule)')
+        if path:self.module_action(lambda:self.install_raw(read_limited(Path(path))))
+    def install_example(self):self.module_action(lambda:self.install_raw(EXAMPLE))
+    def export_example(self):
+        path,_=QFileDialog.getSaveFileName(self,'Export example module','example.qmodule','Quartermaster module (*.qmodule)')
+        if path:
+            try:atomic_text(Path(path),EXAMPLE.decode('utf-8'))
+            except OSError as exc:QMessageBox.warning(self,'Export failed',str(exc))
+    def toggle_module(self):
+        mid=self.selected_module(); store=self.runtime.store
+        if mid in store.entries:self.module_action(lambda:store.enable(mid,not store.entries[mid]['enabled']))
+    def remove_module(self):
+        mid=self.selected_module(); store=self.runtime.store
+        if mid in store.entries and QMessageBox.question(self,'Remove module',f'Remove {mid} on next launch? Player records will not be deleted.')==QMessageBox.StandardButton.Yes:
+            self.module_action(lambda:store.remove(mid))
+    def change_third_party(self,checked):
+        if checked and QMessageBox.question(self,'Third-party code','Allow locally approved modules to run with full application permissions? These modules are not sandboxed.')!=QMessageBox.StandardButton.Yes:
+            self.third_party.blockSignals(True); self.third_party.setChecked(False); self.third_party.blockSignals(False); return
+        self.module_action(lambda:self.settings.update(third_party_modules='yes' if checked else 'no'))
+        self.third_party.blockSignals(True); self.third_party.setChecked(self.settings.flag('third_party_modules')); self.third_party.blockSignals(False)
+    def change_safe_modules(self,checked):
+        self.module_action(lambda:self.settings.update(safe_modules='yes' if checked else 'no'))
+        self.safe_modules.blockSignals(True); self.safe_modules.setChecked(self.settings.flag('safe_modules')); self.safe_modules.blockSignals(False)
+    def change_module_mode(self,mode):
+        mid=self.selected_module()
+        if mid in self.runtime.packages:self.log.set_component_mode('Module:'+mid,None if mode=='Inherit' else mode)
+    def ensure_module_page(self,name):
+        rt=self.runtime; mid,_=rt.pages[name]; layout=self.pages[name].layout(); widget=self.module_widgets.get(name)
+        if not rt.active(mid):
+            if widget is not None:layout.removeWidget(widget); widget.deleteLater(); self.module_widgets.pop(name,None)
+            if not getattr(self.pages[name],'unavailable_label',None):
+                error=label('Module unavailable — see Modules and diagnostics.','muted'); layout.addWidget(error); self.pages[name].unavailable_label=error
+            return
+        if widget is None:
+            try:
+                widget=rt.page(name)
+                if not isinstance(widget,QWidget):raise TypeError('Page factory must return QWidget')
+                layout.addWidget(widget); self.module_widgets[name]=widget
+            except Exception as exc:
+                rt.fault(mid,exc); self.ensure_module_page(name)
     def app_settings(self,l):
         l.addWidget(label('World of Tanks installation (optional)')); row=QHBoxLayout(); self.game=QLineEdit(self.settings.values['game_path']); row.addWidget(self.game); browse=QPushButton('Browse…'); row.addWidget(browse); browse.clicked.connect(self.browse); l.addLayout(row)
         self.checks={}
-        for key,title,available in [('remember_window','Remember window size and position',True),('always_on_top','Always on top',True),('auto_switch','Follow game state (A-v0.2.x)',False),('follow_vehicle','Follow selected vehicle (A-v0.2.x)',False),('update_checks','Automatic update checks (A-v0.1.4)',False),('third_party_modules','Third-party modules (A-v0.1.1)',False)]:
+        for key,title,available in [('remember_window','Remember window size and position',True),('always_on_top','Always on top',True),('auto_switch','Follow game state (A-v0.2.x)',False),('follow_vehicle','Follow selected vehicle (A-v0.2.x)',False),('update_checks','Automatic update checks (A-v0.1.4)',False)]:
             c=QCheckBox(title); c.setChecked(self.settings.flag(key)); c.setEnabled(available); self.checks[key]=c; l.addWidget(c)
         l.addWidget(label('Logging mode')); self.mode=QComboBox(); self.mode.addItems(MODES); self.mode.setCurrentText(self.log.mode); self.mode.currentTextChanged.connect(self.change_mode); l.addWidget(self.mode)
         save=QPushButton('Save application settings'); save.clicked.connect(self.save_settings); l.addWidget(save); l.addStretch()
@@ -145,7 +270,7 @@ class Window(QMainWindow):
             self.log_status.setText(f'Current session · {len(records)} latest matching entries (maximum 1,000)')
         lines=[]
         for r in records:
-            lines.append(' | '.join(str(r.get(k,'')) for k in ('time','level','component','session','event','operation','message','exception'))[:2000])
+            lines.append(' | '.join(str(r.get(k,'')) for k in ('time','level','component','component_version','session','event','operation','message','exception'))[:2000])
         text='\n'.join(lines)
         if text!=self.rendered_logs:
             sb=self.view.verticalScrollBar(); at_end=sb.value()>=sb.maximum()-2; previous=sb.value(); self.view.setPlainText(text); self.rendered_logs=text; sb.setValue(sb.maximum() if at_end else previous)
@@ -163,6 +288,9 @@ class Window(QMainWindow):
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
         self.log.expire_trace(); self.poll_log_jobs()
+        self.module_health.setText(self.runtime.summary())
+        self.refresh_modules()
+        for name in self.module_widgets.copy():self.ensure_module_page(name)
         if self.mode.currentText()!=self.log.mode:
             self.mode.blockSignals(True); self.mode.setCurrentText(self.log.mode); self.mode.blockSignals(False)
         if self.detection is not None and self.detection.done():
@@ -218,4 +346,6 @@ class Window(QMainWindow):
                 self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if maximized else 'no')
                 self.log_window_state('WINDOW_STATE_SAVED',maximized)
         except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
-        self.timer.stop(); self.latency.stop(); event.accept()
+        self.timer.stop(); self.latency.stop()
+        if self.owns_runtime:self.runtime.shutdown()
+        event.accept()

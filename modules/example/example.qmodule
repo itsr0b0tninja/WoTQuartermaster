@@ -1,0 +1,12 @@
+{
+  "api": 1,
+  "dependencies": {},
+  "format": "wotquartermaster-alpha-module",
+  "id": "example",
+  "max_core": "0.1.1",
+  "min_core": "0.1.1",
+  "name": "Example module",
+  "source": "def register(ctx):\n    def example_value():\n        return 42\n    def page():\n        from PySide6.QtWidgets import QLabel\n        return QLabel(\"Example module API 1 · Shared service returns 42. No game data.\")\n    def changed(value):\n        ctx.debug(\"EXAMPLE_EVENT\", \"Application settings changed\")\n    def started():\n        ctx.debug(\"EXAMPLE_START\", \"Example lifecycle started\")\n    def stopped():\n        ctx.debug(\"EXAMPLE_STOP\", \"Example lifecycle stopped\")\n    return dict(services={\"example_value\":example_value}, pages={\"Example module\":page},\n                events={\"settings_changed\":changed}, start=started, stop=stopped)\n",
+  "source_sha256": "795918ea8686eaf03f7a69b5b47f2cf824f183e450259ecfeb01e0ab04d12d46",
+  "version": "0.1.0"
+}
