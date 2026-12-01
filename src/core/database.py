@@ -60,6 +60,7 @@ class PlayerDB:
                 if db.execute('PRAGMA user_version').fetchone()[0]!=SCHEMA:raise ValueError('Unsupported player database schema')
                 if db.execute('PRAGMA quick_check').fetchall()!=[('ok',)]:raise ValueError('Player database integrity failure')
                 for t in ('accounts','records','battles'):db.execute('SELECT * FROM '+t+' LIMIT 0')
+                db.execute('SELECT sequence FROM battles LIMIT 0')
             return
         if any(Path(str(self.path)+s).exists() for s in ('-wal','-shm','-journal')):raise ValueError('Orphaned database recovery files; preserved')
         with self.connect(write=True,create=True) as db:
@@ -67,8 +68,8 @@ class PlayerDB:
             db.execute(f'PRAGMA user_version={SCHEMA}')
             db.execute('CREATE TABLE accounts(region TEXT,account TEXT,session TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(region,account)) WITHOUT ROWID')
             db.execute('CREATE TABLE records(region TEXT,account TEXT,kind TEXT,key TEXT,revision INTEGER NOT NULL,quality TEXT NOT NULL,observed REAL NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(region,account,kind,key),FOREIGN KEY(region,account) REFERENCES accounts(region,account)) WITHOUT ROWID')
-            db.execute('CREATE TABLE battles(region TEXT,account TEXT,battle TEXT,observed REAL NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(region,account,battle),FOREIGN KEY(region,account) REFERENCES accounts(region,account)) WITHOUT ROWID')
-            db.execute('CREATE INDEX battle_time ON battles(region,account,observed DESC,battle)')
+            db.execute('CREATE TABLE battles(region TEXT,account TEXT,battle TEXT,sequence INTEGER NOT NULL,observed REAL NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(region,account,battle),FOREIGN KEY(region,account) REFERENCES accounts(region,account)) WITHOUT ROWID')
+            db.execute('CREATE UNIQUE INDEX battle_sequence ON battles(region,account,sequence DESC)')
     def activate(self, region, account, session):
         scope=Scope(identifier(region),identifier(account),identifier(session),uuid4().hex)
         with self.lock:
@@ -104,19 +105,21 @@ class PlayerDB:
         if len(records)>1000:raise ValueError('Batch too large')
         with self.lock,self.connect(write=True) as db:
             ident=self._check(scope); count=0
+            seq=db.execute('SELECT COALESCE(MAX(sequence),0) FROM battles WHERE region=? AND account=?',ident).fetchone()[0]
             for battle,value in records:
                 b=identifier(battle); data=payload(value)
                 old=db.execute('SELECT payload FROM battles WHERE region=? AND account=? AND battle=?',(*ident,b)).fetchone()
                 if old:
                     if old[0]!=data:raise ValueError('Conflicting duplicate battle')
                     continue
-                db.execute('INSERT INTO battles VALUES(?,?,?,?,?)',(*ident,b,time.time(),data)); count+=1
+                seq+=1
+                db.execute('INSERT INTO battles VALUES(?,?,?,?,?,?)',(*ident,b,seq,time.time(),data)); count+=1
             if count:db.execute('UPDATE accounts SET revision=revision+1 WHERE region=? AND account=?',ident)
             return count
     def battles(self,scope,limit=100):
         if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid limit')
         with self.lock,self.connect() as db:
-            return [(k,json.loads(v)) for k,v in db.execute('SELECT battle,payload FROM battles WHERE region=? AND account=? ORDER BY observed DESC,battle LIMIT ?',(*self._check(scope),limit))]
+            return [(k,json.loads(v)) for k,v in db.execute('SELECT battle,payload FROM battles WHERE region=? AND account=? ORDER BY sequence DESC LIMIT ?',(*self._check(scope),limit))]
     def status(self,verify=False):
         if self.error:return dict(status='Unavailable — database preserved',accounts=None,battles=None,schema=None)
         try:

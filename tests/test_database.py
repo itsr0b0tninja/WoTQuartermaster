@@ -81,3 +81,10 @@ class DBTests(unittest.TestCase):
         from src.core.qmpack import decode
         raw=canonical([['c','x'*10000]])
         self.assertRaises(ValueError,decode,'columns',8192,len(raw),digest(raw),'bad',gzip.compress(raw),1)
+    def test_identical_battle_timestamps_and_restart(self):
+        a=self.db.activate('EU','1','s')
+        with patch('src.core.database.time.time',return_value=100.0):
+            self.db.add_battles(a,[('z',{'xp':1}),('a',{'xp':2})])
+            self.db.add_battles(a,[('z',{'xp':1}),('b',{'xp':3})])
+        reopened=PlayerDB(self.root);a=reopened.activate('EU','1','s2')
+        self.assertEqual([r[0] for r in reopened.battles(a)],['b','a','z'])
