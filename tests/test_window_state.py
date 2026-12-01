@@ -7,6 +7,7 @@ from pathlib import Path
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 try:
     from PySide6.QtWidgets import QApplication
+    from PySide6.QtCore import Qt
 except ImportError:
     QApplication=None
 
@@ -46,6 +47,24 @@ class WindowState(unittest.TestCase):
         w.showNormal();self.app.processEvents();self.assertFalse(w.isMaximized())
         self.finish(w);self.assertFalse(Settings(self.paths.root).flag('maximized'))
         w=self.create_window();self.assertFalse(w.isMaximized());self.finish(w)
+
+    def test_startup_does_not_suppress_native_maximization(self):
+        w=self.create_window();self.assertFalse(w.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating));self.finish(w)
+
+    @unittest.skipUnless(os.name=='nt' and os.environ.get('QT_QPA_PLATFORM','').lower()=='windows','Native Windows platform required')
+    def test_native_maximized_and_normal_restart(self):
+        import ctypes
+        from ctypes import wintypes
+        from PySide6.QtTest import QTest
+        is_zoomed=ctypes.windll.user32.IsZoomed
+        is_zoomed.argtypes=[wintypes.HWND];is_zoomed.restype=wintypes.BOOL
+        def native(w):return bool(is_zoomed(int(w.winId())))
+        w=self.create_window();w.showMaximized();QTest.qWait(500)
+        self.assertTrue(native(w));self.finish(w)
+        w=self.create_window();QTest.qWait(600)
+        self.assertTrue(w.isMaximized());self.assertTrue(native(w));self.assertIs(w.native_maximized(),True)
+        w.showNormal();QTest.qWait(300);self.assertFalse(native(w));self.finish(w)
+        w=self.create_window();QTest.qWait(600);self.assertFalse(native(w));self.assertFalse(w.isMaximized());self.finish(w)
 
     def test_remember_window_disabled(self):
         Settings(self.paths.root).update(remember_window='no',maximized='yes')

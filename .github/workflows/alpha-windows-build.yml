@@ -21,6 +21,10 @@ jobs:
           python -m pip freeze > resolved-build-dependencies.txt
       - name: Run cumulative regression tests
         run: python -m unittest discover -s tests -v
+      - name: Native Windows window-state regression
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m unittest discover -s tests -p test_window_state.py -v
       - name: Source GUI startup and navigation
         shell: pwsh
         run: |

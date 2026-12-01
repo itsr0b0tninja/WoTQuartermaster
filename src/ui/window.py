@@ -1,5 +1,6 @@
 from __future__ import annotations
 from pathlib import Path
+import sys
 from datetime import date
 from queue import Full
 from PySide6.QtCore import Qt, QTimer, QByteArray
@@ -21,7 +22,9 @@ class Window(QMainWindow):
     def __init__(self, paths, settings, log, tasks, events, health):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating,True)
+        # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
+        # overrides SW_SHOWMAXIMIZED with SW_SHOWNOACTIVATE in Qt's show_sys().
+        # Background refreshes must never raise or activate this window.
         root=QWidget(); self.setCentralWidget(root); layout=QVBoxLayout(root); layout.setContentsMargins(0,0,0,0); layout.setSpacing(0)
         header=QFrame(); header.setObjectName('header'); h=QHBoxLayout(header); h.addWidget(label('WoTQuartermaster','heading')); h.addWidget(label(VERSION,'muted')); h.addStretch(); h.addWidget(label('Connector not installed','muted')); layout.addWidget(header)
         body=QHBoxLayout(); layout.addLayout(body,1); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setFixedWidth(172); sidebar=QFrame(); sidebar.setObjectName('sidebar'); sl=QVBoxLayout(sidebar); self.nav={}; self.pages={}; self.group=QButtonGroup(self); self.group.setExclusive(True)
@@ -188,16 +191,31 @@ class Window(QMainWindow):
             if geometry:restored=self.restoreGeometry(QByteArray.fromBase64(geometry.encode('ascii',errors='ignore')))
             if not any(self.frameGeometry().intersects(s.availableGeometry()) for s in QApplication.screens()): self.move(QApplication.primaryScreen().availableGeometry().topLeft())
         self.log.debug('UI','WINDOW_GEOMETRY_RESTORED',f'Geometry restored={restored}')
+    def native_maximized(self):
+        # Qt's requested state is not proof of the native window placement.
+        if sys.platform != 'win32' or QApplication.platformName().lower() != 'windows':return None
+        try:
+            import ctypes
+            from ctypes import wintypes
+            is_zoomed=ctypes.windll.user32.IsZoomed
+            is_zoomed.argtypes=[wintypes.HWND]; is_zoomed.restype=wintypes.BOOL
+            return bool(is_zoomed(int(self.winId())))
+        except (OSError,AttributeError,ValueError):return None
+    def log_window_state(self,event,requested=None):
+        screen=self.screen(); frame=self.frameGeometry(); available=screen.availableGeometry() if screen else None
+        rect=lambda r: (r.x(),r.y(),r.width(),r.height()) if r is not None else None
+        self.log.debug('UI',event,f'Requested maximized={requested}; Qt maximized={self.isMaximized()}; Windows maximized={self.native_maximized()}; frame={rect(frame)}; screen={rect(available)}')
     def show_restored(self):
         maximized=self.settings.flag('remember_window') and self.settings.flag('maximized')
         if maximized:self.showMaximized()
         else:self.showNormal()
-        QTimer.singleShot(0,self,lambda:self.log.debug('UI','WINDOW_STATE_RESTORED',f'Requested maximized={maximized}; actual maximized={self.isMaximized()}'))
+        QTimer.singleShot(0,self,lambda:self.log_window_state('WINDOW_STATE_RESTORED',maximized))
+        QTimer.singleShot(500,self,lambda:self.log_window_state('WINDOW_STATE_SETTLED',maximized) if self.isVisible() else None)
     def closeEvent(self,event):
         try:
             if self.settings.flag('remember_window'):
                 maximized=bool(self.windowState() & Qt.WindowState.WindowMaximized)
                 self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if maximized else 'no')
-                self.log.debug('UI','WINDOW_STATE_SAVED',f'Maximized={maximized}')
+                self.log_window_state('WINDOW_STATE_SAVED',maximized)
         except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
         self.timer.stop(); self.latency.stop(); event.accept()
