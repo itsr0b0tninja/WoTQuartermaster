@@ -1,6 +1,7 @@
 """Structured, bounded local diagnostics; no network transport."""
 from __future__ import annotations
 from collections import deque
+from concurrent.futures import Future
 from datetime import datetime, timezone
 import json
 import os
@@ -17,15 +18,20 @@ from .foundation import VERSION, MODES, atomic_text
 CAPTURE = {'Normal': {'Normal','Error'}, 'Error': {'Error'}, 'Debug': {'Normal','Error','Debug'}, 'Trace': set(MODES)}
 MIB = 1024 * 1024
 # Structured fields are allowlisted. Free text must never be used to pass raw payloads.
+CONTEXT_KEYS = frozenset(('account_alias','vehicle','revision','task','formula_version','decision','reason','source','status'))
+ARCHIVE_NAME = re.compile(r'^[0-9]+-[a-f0-9]{6}\.log$')
 SECRET = re.compile(r'(?i)\b(password|passwd|access[_ -]?token|refresh[_ -]?token|authorization|api[_ -]?key|secret|cookie|session[_ -]?token)\s*[:=]\s*(?:bearer\s+)?(?:"[^"\n]*"|\'[^\'\n]*\'|[^\s,;]+)')
 PATH = re.compile(r'(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|Users|mnt|tmp|opt|var|private)/)[^\n\r"\'<>|]+')
 
 def clean(value):
-    s = str(value)[:16000]
+    s = str(value)
+    # Quoted JSON/Python dictionary keys and ordinary key=value forms.
+    s = re.sub(r"(?i)([\"'])(password|passwd|access[_ -]?token|refresh[_ -]?token|authorization|api[_ -]?key|secret|cookie|session[_ -]?token|player[_ -]?name|account[_ -]?id|user[_ -]?name)\1\s*[:=]\s*(?:[\"'][^\n]*?[\"']|[^\s,;}]+)", lambda m: m.group(2)+'=[redacted]', s)
+    s = re.sub(r'(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b', '[email redacted]', s)
     s = SECRET.sub(lambda m: m.group(1)+'=[redacted]', s)
     s = re.sub(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+', 'Bearer [redacted]', s)
     s = PATH.sub('[path redacted]', s)
-    return s
+    return s[:16000]
 
 class Diagnostics:
     def __init__(self, root, mode='Debug', *, max_bytes=10*MIB, total_bytes=200*MIB, days=14, capacity=2048):
@@ -42,7 +48,7 @@ class Diagnostics:
         self.trace_until = time.monotonic()+1800 if mode=='Trace' else None
         self.max_bytes, self.total_bytes, self.days = max_bytes, total_bytes, days
         self.q = queue.Queue(capacity); self.lock = threading.RLock(); self.recent = deque(maxlen=2000)
-        self.failures = 0; self.dropped = 0; self.accepting = True; self.stop = threading.Event(); self.duplicates = {}
+        self.failures = 0; self.dropped = 0; self.accepting = True; self.stop = threading.Event(); self.duplicates = {}; self.clear_pending = False
         self._prune()
         self.thread = threading.Thread(target=self._write, name='qm-log-writer', daemon=True); self.thread.start()
     def set_mode(self, mode, seconds=1800):
@@ -67,7 +73,7 @@ class Diagnostics:
                         component=clean(component), version=VERSION, event=clean(code), operation=clean(operation or uuid4().hex), message=clean(message))
             if duration_ms is not None: record['duration_ms']=duration_ms
             if fatal: record['fatal']=True
-            if context: record['context']={k:clean(v) for k,v in context.items() if k in ('account_alias','vehicle','revision','task','formula_version','decision','reason','source','status')}
+            if context: record['context']={k:clean(v) for k,v in context.items() if k in CONTEXT_KEYS}
             if exception is not None: record['exception']=clean(''.join(traceback.format_exception(type(exception),exception,exception.__traceback__)))
             self.recent.append(record)
             try: self.q.put_nowait(record)
@@ -76,7 +82,7 @@ class Diagnostics:
                 if level=='Error':
                     with self.q.mutex:
                         for i, old in enumerate(self.q.queue):
-                            if old['level']!='Error':
+                            if old.get('level') not in ('Error',None):
                                 del self.q.queue[i]; self.q.unfinished_tasks-=1; self.q.queue.append(record); self.q.unfinished_tasks+=1; self.q.not_empty.notify(); break
                         else: self.failures+=1
                 self.dropped+=1
@@ -84,9 +90,14 @@ class Diagnostics:
     def error(self,*a,**k): self.record('Error',*a,**k)
     def debug(self,*a,**k): self.record('Debug',*a,**k)
     def trace(self,*a,**k): self.record('Trace',*a,**k)
+    def archive_paths(self):
+        folder=self.root/'archive'
+        if folder.is_symlink() or folder.resolve().parent!=self.root.resolve():
+            raise OSError('Unsafe archive folder')
+        return sorted((p for p in folder.glob('*.log') if ARCHIVE_NAME.fullmatch(p.name) and p.is_file() and not p.is_symlink()),key=lambda p:p.name)
     def _prune(self):
         try:
-            files=sorted((p for p in (self.root/'archive').glob('*.log') if p.is_file() and not p.is_symlink()), key=lambda p:p.stat().st_mtime)
+            files=sorted(self.archive_paths(), key=lambda p:p.stat().st_mtime)
             total=sum(p.stat().st_size for p in files)+(self.path.stat().st_size if self.path.exists() else 0)
             for p in files:
                 size=p.stat().st_size
@@ -96,6 +107,7 @@ class Diagnostics:
     def _append(self, records):
         if not records: return
         try:
+            if self.path.is_symlink(): raise OSError('Unsafe log file')
             size=self.path.stat().st_size if self.path.exists() else 0
             f=None
             try:
@@ -127,6 +139,24 @@ class Diagnostics:
                 except queue.Empty: break
             out=[]
             for r in batch:
+                if '_clear' in r:
+                    self._append(out); out=[]; pending.clear()
+                    future=r['_clear']
+                    try:
+                        for p in self.archive_paths(): p.unlink()
+                        if self.path.is_symlink(): raise OSError('Unsafe log file')
+                        self.path.unlink(missing_ok=True)
+                        marker=dict(time=datetime.now(timezone.utc).isoformat(timespec='milliseconds'),session=self.session,level='Normal',component='Core',version=VERSION,event='LOGS_CLEARED',operation=uuid4().hex,message='Routine logs cleared; exported reports and crash reports retained')
+                        before=self.failures; self._append([marker])
+                        if self.failures!=before:raise OSError('Could not write log clearing marker')
+                        with self.lock: self.recent.appendleft(marker); self.clear_pending=False
+                        future.set_result(True)
+                    except OSError as exc:
+                        with self.lock: self.failures+=1
+                        self.error('Core','LOG_CLEAR_FAILED','Could not fully clear routine logs',exception=exc,force=True)
+                        with self.lock:self.clear_pending=False
+                        future.set_exception(exc)
+                    continue
                 if r['level']=='Error' and not r.get('fatal'):
                     key=(r['component'],r['event'],r['message'],r.get('exception',''))
                     if key in pending:
@@ -146,19 +176,45 @@ class Diagnostics:
             self._append([dict(time=datetime.now(timezone.utc).isoformat(),session=self.session,level='Error',component='Core',version=VERSION,event='LOG_LOSS',operation=uuid4().hex,message=f'{self.dropped} entries dropped or failed to write')])
     def records(self):
         with self.lock: return list(self.recent)
-    def read_history(self, limit=3000):
-        records=deque(maxlen=limit)
-        try:
-            paths=sorted((self.root/'archive').glob('*.log'),key=lambda p:p.stat().st_mtime)[-3:]+[self.path]
-            for p in paths:
-                if p.is_symlink() or not p.exists(): continue
+    def clear_routine(self):
+        """Queue a writer-owned deletion boundary; never touch reports or player data."""
+        with self.lock:
+            if not self.accepting or self.clear_pending: raise RuntimeError('Log clearing unavailable')
+            future=Future()
+            self.q.put_nowait({'_clear':future})
+            self.clear_pending=True
+            self.recent.clear()
+            return future
+    @staticmethod
+    def matches(r, level='All', component='', session='', start='', end='', query=''):
+        if level!='All' and r.get('level')!=level:return False
+        if component and component.casefold()!=str(r.get('component','')).casefold():return False
+        if session and not str(r.get('session','')).casefold().startswith(session.casefold()):return False
+        date=str(r.get('time',''))[:10]
+        if start and date<start:return False
+        if end and date>end:return False
+        return not query or query.casefold() in json.dumps(r,ensure_ascii=False,default=str).casefold()
+    def read_history(self, limit=1000, *, cancel=None, **filters):
+        """Scan retained routine history off the UI thread; bound returned records and line size."""
+        records=deque(maxlen=max(1,min(int(limit),3000)))
+        paths=self.archive_paths()+[self.path]
+        for p in paths:
+            if cancel is not None and cancel.is_set(): break
+            if p.is_symlink() or not p.exists(): continue
+            try:
                 with p.open(encoding='utf-8',errors='replace') as f:
-                    for line in f:
+                    while True:
+                        if cancel is not None and cancel.is_set(): return list(records)
+                        line=f.readline(262145)
+                        if not line:break
+                        if len(line)>262144:
+                            while line and not line.endswith('\n'):line=f.readline(262145)
+                            continue
                         try:
                             r=json.loads(line)
-                            if isinstance(r,dict) and 'level' in r: records.append(r)
-                        except ValueError: pass
-        except OSError: pass
+                            if isinstance(r,dict) and r.get('level') in MODES and self.matches(r,**filters):records.append(r)
+                        except (ValueError,TypeError): pass
+            except FileNotFoundError: continue # rotation can move a file mid-scan
         return list(records)
     def problem(self, description=''):
         op=uuid4().hex; self.normal('Core','PROBLEM_MARKER',clean(description or 'Problem marked'),operation=op,force=True)
@@ -166,10 +222,15 @@ class Diagnostics:
     def report(self, records=None, health=None):
         lines=[f'WoTQuartermaster {VERSION} diagnostic report',f'OS: {platform.system()} {platform.release()} ({platform.machine()})',f'Python: {platform.python_version()}',f'Logical CPUs: {os.cpu_count()}',f'Mode: {self.mode}',f'Log write failures: {self.failures}; dropped: {self.dropped}', 'No game integration or player database in this version.']
         if health: lines.append('Health: '+clean(health))
-        for r in (self.records() if records is None else records):
+        selected=self.records() if records is None else list(records)
+        lines.append('Latest entries (maximum 1,000):')
+        for r in selected[-1000:]:
             lines.append(' | '.join(clean(r.get(k,'')) for k in ('time','session','level','component','version','event','operation','message')))
             for key in ('context','duration_ms','exception','repeat_count','fatal'):
-                if key in r: lines.append('  '+key+': '+clean(r[key]))
+                if key in r:
+                    value=r[key]
+                    if key=='context': value={k:v for k,v in value.items() if k in CONTEXT_KEYS} if isinstance(value,dict) else {}
+                    lines.append('  '+key+': '+clean(value))
         return '\n'.join(lines)+'\n'
     def export(self, name):
         p=self.root/'reports'/Path(name).name; atomic_text(p,self.report()); return p

@@ -1,5 +1,7 @@
 from __future__ import annotations
 from pathlib import Path
+from datetime import date
+from queue import Full
 from PySide6.QtCore import Qt, QTimer, QByteArray
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
@@ -71,35 +73,93 @@ class Window(QMainWindow):
             self.settings.update(game_path=p,**{k:'yes' if v.isChecked() else 'no' for k,v in self.checks.items() if v.isEnabled()}); self.log.normal('Core','SETTINGS_SAVED','Application settings saved'); self.events.emit('settings_changed',None); self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.settings.flag('always_on_top')); self.show(); self.statusBar().showMessage('Settings saved',3000)
         except (OSError,ValueError) as e:self.log.error('Core','SETTINGS_SAVE_FAILED','Settings not saved',exception=e); QMessageBox.warning(self,'Settings not saved',str(e))
     def diagnostics(self,l):
-        l.addWidget(label('Diagnostics · local log viewer','muted')); row=QHBoxLayout(); self.filter=QComboBox(); self.filter.addItems(['All',*MODES]); self.filter.currentTextChanged.connect(self.refresh_logs); row.addWidget(self.filter); self.search=QLineEdit(); self.search.setPlaceholderText('Search component, session, event or message…'); self.search.textChanged.connect(self.refresh_logs); row.addWidget(self.search); self.pause=QCheckBox('Pause live view'); row.addWidget(self.pause); l.addLayout(row)
+        l.addWidget(label('Diagnostics · local log viewer','muted'))
+        self.history_job=None; self.clear_job=None; self.historical=False; self.history_records=[]; self.rendered_logs=None
+        row=QHBoxLayout(); self.filter=QComboBox(); self.filter.addItems(['All',*MODES]); row.addWidget(self.filter)
+        self.search=QLineEdit(); self.search.setPlaceholderText('Search event or message…'); row.addWidget(self.search)
+        self.pause=QCheckBox('Pause live view'); row.addWidget(self.pause); l.addLayout(row)
+        filters=QHBoxLayout()
+        self.component=QLineEdit(); self.component.setPlaceholderText('Component (exact)'); filters.addWidget(self.component)
+        self.session_filter=QLineEdit(); self.session_filter.setPlaceholderText('Session ID prefix'); filters.addWidget(self.session_filter)
+        self.date_start=QLineEdit(); self.date_start.setPlaceholderText('From YYYY-MM-DD'); filters.addWidget(self.date_start)
+        self.date_end=QLineEdit(); self.date_end.setPlaceholderText('To YYYY-MM-DD'); filters.addWidget(self.date_end); l.addLayout(filters)
+        row=QHBoxLayout(); self.history_button=QPushButton('Search retained logs'); self.history_button.clicked.connect(self.search_history); row.addWidget(self.history_button)
+        live=QPushButton('Return to live'); live.clicked.connect(self.live_logs); row.addWidget(live)
+        self.clear_button=QPushButton('Clear routine logs'); self.clear_button.clicked.connect(self.clear_logs); row.addWidget(self.clear_button); l.addLayout(row)
+        self.log_status=label('Current session · latest 1,000 matching entries','muted'); l.addWidget(self.log_status)
         self.view=QPlainTextEdit(); self.view.setReadOnly(True); self.view.setMaximumBlockCount(4000); l.addWidget(self.view,1)
         row=QHBoxLayout()
-        for title,fn in [('Record Problem',self.problem),('Export Diagnostic Report',self.export),('Open log folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.log.root)))),('Refresh',lambda:self.refresh_logs())]:
+        for title,fn in [('Record Problem',self.problem),('Export Diagnostic Report',self.export),('Open log folder',lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.log.root)))),('Refresh',lambda:self.refresh_logs(force=True))]:
             b=QPushButton(title); b.clicked.connect(fn); row.addWidget(b)
         l.addLayout(row)
-    def refresh_logs(self,*_):
-        if not hasattr(self,'view') or self.pause.isChecked():return
-        level=self.filter.currentText(); query=self.search.text().casefold(); records=self.log.records(); lines=[]
+    def log_filters(self):
+        start,end=self.date_start.text().strip(),self.date_end.text().strip()
+        try:
+            if start: start=date.fromisoformat(start).isoformat()
+            if end: end=date.fromisoformat(end).isoformat()
+            if start and end and start>end:raise ValueError('Invalid range')
+        except ValueError: raise ValueError('Enter a valid UTC date range (YYYY-MM-DD).')
+        return dict(level=self.filter.currentText(),component=self.component.text().strip(),session=self.session_filter.text().strip(),start=start,end=end,query=self.search.text().strip())
+    def search_history(self):
+        if self.history_job is not None or self.clear_job is not None:return
+        try:
+            filters=self.log_filters()
+            self.history_job=self.tasks.submit('log-history',lambda cancel:self.log.read_history(cancel=cancel,**filters),priority=20)
+            self.historical=True; self.history_button.setEnabled(False); self.clear_button.setEnabled(False); self.log_status.setText('Searching retained logs…')
+        except (ValueError,RuntimeError,Full) as e:self.log_status.setText(str(e))
+    def live_logs(self):
+        if self.history_job is not None:self.tasks.cancel('log-history')
+        self.historical=False; self.history_records=[]; self.rendered_logs=None; self.refresh_logs(force=True)
+    def clear_logs(self):
+        if self.history_job is not None or self.clear_job is not None:return
+        if QMessageBox.question(self,'Clear routine logs','Delete the active and archived routine logs? Crash reports, exported reports and other application data will be retained.')!=QMessageBox.StandardButton.Yes:return
+        try:
+            self.clear_job=self.log.clear_routine(); self.clear_button.setEnabled(False); self.history_button.setEnabled(False); self.log_status.setText('Clearing routine logs…')
+        except (RuntimeError,Full) as e:QMessageBox.warning(self,'Clear unavailable',str(e) or 'Logging queue busy; retry later.')
+    def poll_log_jobs(self):
+        if self.history_job is not None and self.history_job.done():
+            try:
+                records=self.history_job.result()
+                if self.historical:self.history_records=records; self.refresh_logs(force=True)
+            except Exception as e:
+                if self.historical:self.log_status.setText('History search failed; see Debug log.'); self.log.error('UI','LOG_HISTORY_FAILED','History search failed',exception=e)
+            self.history_job=None; self.history_button.setEnabled(True); self.clear_button.setEnabled(True)
+        if self.clear_job is not None and self.clear_job.done():
+            try:self.clear_job.result(); self.live_logs(); self.statusBar().showMessage('Routine logs cleared',4000)
+            except Exception:QMessageBox.warning(self,'Clear incomplete','Some logs could not be cleared. See diagnostics.')
+            self.clear_job=None; self.history_button.setEnabled(True); self.clear_button.setEnabled(True)
+    def refresh_logs(self,*_,force=False):
+        if not hasattr(self,'view') or (self.pause.isChecked() and not force):return
+        if self.clear_job is not None and not self.clear_job.done():return
+        if self.historical:
+            if self.history_job is not None and not self.history_job.done():return
+            records=self.history_records
+            self.log_status.setText(f'Retained history · {len(records)} latest matching entries (maximum 1,000); search again to change filters')
+        else:
+            try:filters=self.log_filters()
+            except ValueError as e:self.log_status.setText(str(e));return
+            records=[r for r in self.log.records() if self.log.matches(r,**filters)][-1000:]
+            self.log_status.setText(f'Current session · {len(records)} latest matching entries (maximum 1,000)')
+        lines=[]
         for r in records:
-            line=' | '.join(str(r.get(k,'')) for k in ('time','level','component','event','operation','message','exception'))
-            if (level=='All' or r['level']==level) and query in (line+' '+r['session']).casefold():lines.append(line)
+            lines.append(' | '.join(str(r.get(k,'')) for k in ('time','level','component','session','event','operation','message','exception'))[:2000])
         text='\n'.join(lines)
-        if text!=self.view.toPlainText():
-            sb=self.view.verticalScrollBar(); at_end=sb.value()>=sb.maximum()-2; previous=sb.value(); self.view.setPlainText(text); sb.setValue(sb.maximum() if at_end else previous)
+        if text!=self.rendered_logs:
+            sb=self.view.verticalScrollBar(); at_end=sb.value()>=sb.maximum()-2; previous=sb.value(); self.view.setPlainText(text); self.rendered_logs=text; sb.setValue(sb.maximum() if at_end else previous)
     def problem(self):
         desc,ok=QInputDialog.getText(self,'Record Problem','Optional description (avoid personal information):')
         if ok:
             try:self.log.problem(desc); self.statusBar().showMessage('Problem marker and report saved',4000); self.refresh_logs()
             except OSError as e:self.log.error('Core','REPORT_FAILED','Problem report failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def export(self):
-        dialog=QDialog(self); dialog.setWindowTitle('Preview diagnostic report'); dialog.resize(760,540); l=QVBoxLayout(dialog); preview=QPlainTextEdit(self.log.report(health=self.health.latest)); preview.setReadOnly(True); l.addWidget(label('Review the local report before sharing.')); l.addWidget(preview); buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); l.addWidget(buttons)
+        dialog=QDialog(self); dialog.setWindowTitle('Preview diagnostic report'); dialog.resize(760,540); l=QVBoxLayout(dialog); preview=QPlainTextEdit(self.log.report(records=self.history_records if self.historical else None,health=self.health.latest)); preview.setReadOnly(True); l.addWidget(label('Review the local report before sharing.')); l.addWidget(preview); buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel); buttons.accepted.connect(dialog.accept); buttons.rejected.connect(dialog.reject); l.addWidget(buttons)
         if dialog.exec()==QDialog.DialogCode.Accepted:
             path,_=QFileDialog.getSaveFileName(self,'Save diagnostic report',str(self.log.root/'reports'/'diagnostic.txt'),'Text files (*.txt)')
             if path:
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace()
+        self.log.expire_trace(); self.poll_log_jobs()
         if self.mode.currentText()!=self.log.mode:
             self.mode.blockSignals(True); self.mode.setCurrentText(self.log.mode); self.mode.blockSignals(False)
         if self.detection is not None and self.detection.done():

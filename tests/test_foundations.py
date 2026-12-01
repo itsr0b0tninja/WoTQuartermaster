@@ -53,4 +53,28 @@ class Foundations(unittest.TestCase):
     def test_events(self):
         l=self.log();e=Events(l);seen=[];e.subscribe('x',lambda v:1/0);e.subscribe('x',seen.append);e.emit('x',7);self.assertEqual(seen,[7]);self.assertEqual(l.records()[-1]['event'],'EVENT_CALLBACK_FAILED')
 
+    def test_history_filters_across_sessions(self):
+        l=self.log(max_bytes=900,total_bytes=18000); first=l.session
+        for i in range(12):l.debug('Core','FIRST',f'first {i}')
+        self.assertTrue(l.close()); second=self.log(max_bytes=900,total_bytes=18000);second.error('UI','SECOND','different session');self.assertTrue(second.close())
+        self.assertEqual(len(second.read_history(session=first,level='Debug',component='Core',query='first')),12)
+        self.assertEqual([r['event'] for r in second.read_history(session=second.session,level='Error')],['SECOND'])
+        self.assertEqual(second.read_history(start='9999-01-01'),[])
+        self.assertEqual(len(second.read_history(limit=2)),2)
+        cancel=threading.Event();cancel.set();self.assertEqual(second.read_history(cancel=cancel),[])
+    def test_clear_routine_preserves_reports_and_new_events(self):
+        l=self.log(max_bytes=900,total_bytes=18000)
+        for i in range(10):l.debug('Core','OLD',f'old {i}')
+        report=l.problem('retain report'); crash=l.root/'crashes'/'keep.txt';crash.write_text('keep')
+        other=l.root/'archive'/'unrelated.log';other.write_text('keep')
+        future=l.clear_routine();l.debug('Core','NEW','after clear');self.assertTrue(future.result(3));self.assertTrue(l.close())
+        self.assertEqual([r['event'] for r in l.read_history()],['LOGS_CLEARED','NEW'])
+        self.assertTrue(report.exists());self.assertTrue(crash.exists());self.assertTrue(other.exists())
+    def test_structured_secret_and_historical_report_redaction(self):
+        l=self.log();r={'level':'Debug','message':'{"access_token":"hidden123", "player_name":"NamedPlayer"} contact test@example.org','context':{'player_name':'PrivateName','account_alias':'Account A'},'exception':r'Authorization: Bearer bearerSecret C:\Users\Alice\file.txt'}
+        report=l.report([r]);self.assertIn('Account A',report)
+        for secret in ('hidden123','NamedPlayer','test@example.org','PrivateName','bearerSecret','Alice'):self.assertNotIn(secret,report)
+    def test_malformed_history(self):
+        l=self.log();l.close();l.path.write_text('not json\n'+json.dumps({'level':'Debug','message':'valid'})+'\n'+('x'*300000)+'\n');self.assertEqual(len(l.read_history()),1)
+
 if __name__=='__main__':unittest.main()

@@ -9,9 +9,10 @@ from .core.health import Health
 
 def main(argv=None):
     from PySide6.QtWidgets import QApplication,QMessageBox
-    from PySide6.QtCore import QLockFile
+    from PySide6.QtCore import QLockFile,QTimer
     from .ui.window import Window
-    parser=argparse.ArgumentParser(); parser.add_argument('--root',type=Path,default=default_root()); args=parser.parse_args(argv)
+    parser=argparse.ArgumentParser(); parser.add_argument('--root',type=Path,default=default_root()); parser.add_argument('--smoke-test',action='store_true',help='Launch and close for isolated build verification'); args=parser.parse_args(argv)
+    if args.smoke_test and (args.root.exists() or '--root' not in (argv if argv is not None else sys.argv[1:])):return 2
     app=QApplication([]); app.setApplicationName('WoTQuartermaster Alpha')
     root=args.root.resolve(); root.mkdir(parents=True,exist_ok=True)
     if (root/'.instance.lock').is_symlink():return 2
@@ -26,7 +27,12 @@ def main(argv=None):
             log.crash(exc); app.exit(1)
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
-            window=Window(paths,settings,log,tasks,events,health); window.show(); result=app.exec(); clean=result==0
+            window=Window(paths,settings,log,tasks,events,health); window.show()
+            if args.smoke_test:
+                def smoke():
+                    window.navigate('Settings'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True); window.close()
+                QTimer.singleShot(500,smoke)
+            result=app.exec(); clean=result==0
         finally:sys.excepthook=previous_hook
     except Exception as e:
         if log:log.crash(e)

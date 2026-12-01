@@ -1,0 +1,53 @@
+name: Alpha Windows test and build
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: |
+          python -m pip install -r requirements-alpha.txt "pyinstaller>=6.11,<7"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip freeze > resolved-build-dependencies.txt
+      - name: Run cumulative regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Source GUI startup and navigation
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "qm-source-$([guid]::NewGuid())"
+          python alpha_main.py --root "$root" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw 'Source smoke test failed' }
+          if (!(Test-Path "$root/settings.ini") -or (Test-Path "$root/.running")) { throw 'Source lifecycle failed' }
+          if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Source navigation marker missing' }
+      - name: Compile portable executable
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster alpha_main.py
+      - name: Compiled startup and navigation
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP "qm-compiled-$([guid]::NewGuid())"
+          $proc = Start-Process -FilePath "$PWD/dist/WoTQuartermaster.exe" -ArgumentList @('--root', ('"' + $root + '"'), '--smoke-test') -PassThru
+          if (!$proc.WaitForExit(120000)) { Stop-Process -Id $proc.Id -Force; throw 'Executable startup timed out' }
+          if ($proc.ExitCode -ne 0) { throw "Executable smoke failed: $($proc.ExitCode)" }
+          if (!(Test-Path "$root/settings.ini") -or (Test-Path "$root/.running")) { throw 'Compiled lifecycle failed' }
+          if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Compiled navigation marker missing' }
+          $hash = (Get-FileHash -Algorithm SHA256 dist/WoTQuartermaster.exe).Hash.ToLower()
+          "$hash  WoTQuartermaster.exe" | Set-Content -Encoding ascii dist/WoTQuartermaster.exe.sha256
+          Copy-Item resolved-build-dependencies.txt dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WoTQuartermaster-alpha-test-build
+          path: |
+            dist/WoTQuartermaster.exe
+            dist/WoTQuartermaster.exe.sha256
+            dist/resolved-build-dependencies.txt
+          if-no-files-found: error
