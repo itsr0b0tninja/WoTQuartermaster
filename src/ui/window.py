@@ -137,7 +137,7 @@ class Window(QMainWindow):
         self.runtime.store.install(raw,approved_digest=p.digest,allow_third_party=self.settings.flag('third_party_modules'))
         try:self.runtime.store.prune(e['sha256'] for e in self.runtime.snapshot.values())
         except OSError as exc:self.log.error('Modules','PACKAGE_CLEANUP_FAILED','Unreferenced package cleanup failed',exception=exc)
-        self.log.normal('Modules','INSTALL_STAGED',p.id+' '+p.version)
+        self.log.normal('Module:'+p.id,'INSTALL_STAGED','Verified local package staged for next launch',component_version=p.version)
     def install_module(self):
         path,_=QFileDialog.getOpenFileName(self,'Install local module','','Quartermaster module (*.qmodule)')
         if path:self.module_action(lambda:self.install_raw(read_limited(Path(path))))
@@ -149,18 +149,28 @@ class Window(QMainWindow):
             except OSError as exc:QMessageBox.warning(self,'Export failed',str(exc))
     def toggle_module(self):
         mid=self.selected_module(); store=self.runtime.store
-        if mid in store.entries:self.module_action(lambda:store.enable(mid,not store.entries[mid]['enabled']))
+        if mid in store.entries:
+            def action():
+                enabled=not store.entries[mid]['enabled']; store.enable(mid,enabled)
+                p=self.runtime.packages.get(mid); self.log.normal('Module:'+mid,'ENABLE_STAGED' if enabled else 'DISABLE_STAGED','Module state changed for next launch',component_version=p.version if p else None)
+            self.module_action(action)
     def remove_module(self):
         mid=self.selected_module(); store=self.runtime.store
         if mid in store.entries and QMessageBox.question(self,'Remove module',f'Remove {mid} on next launch? Player records will not be deleted.')==QMessageBox.StandardButton.Yes:
-            self.module_action(lambda:store.remove(mid))
+            def action():
+                store.remove(mid); p=self.runtime.packages.get(mid); self.log.normal('Module:'+mid,'REMOVE_STAGED','Module removal staged; player records retained',component_version=p.version if p else None)
+            self.module_action(action)
     def change_third_party(self,checked):
         if checked and QMessageBox.question(self,'Third-party code','Allow locally approved modules to run with full application permissions? These modules are not sandboxed.')!=QMessageBox.StandardButton.Yes:
             self.third_party.blockSignals(True); self.third_party.setChecked(False); self.third_party.blockSignals(False); return
-        self.module_action(lambda:self.settings.update(third_party_modules='yes' if checked else 'no'))
+        def action():
+            self.settings.update(third_party_modules='yes' if checked else 'no'); self.log.normal('Modules','THIRD_PARTY_POLICY',f'Next-launch third-party modules allowed={checked}')
+        self.module_action(action)
         self.third_party.blockSignals(True); self.third_party.setChecked(self.settings.flag('third_party_modules')); self.third_party.blockSignals(False)
     def change_safe_modules(self,checked):
-        self.module_action(lambda:self.settings.update(safe_modules='yes' if checked else 'no'))
+        def action():
+            self.settings.update(safe_modules='yes' if checked else 'no'); self.log.normal('Modules','SAFE_MODE_POLICY',f'Next-launch safe mode={checked}')
+        self.module_action(action)
         self.safe_modules.blockSignals(True); self.safe_modules.setChecked(self.settings.flag('safe_modules')); self.safe_modules.blockSignals(False)
     def change_module_mode(self,mode):
         mid=self.selected_module()

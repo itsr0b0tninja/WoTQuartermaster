@@ -190,7 +190,9 @@ class ModuleStore:
         if p.id not in self.entries and len(self.entries)>=MAX_MODULES: raise ValueError('Module count limit reached')
         dest=self.path(p.digest)
         if dest.is_symlink(): raise ValueError('Unsafe package path')
-        if not dest.exists() or read_limited(dest)!=raw:
+        try: existing=read_limited(dest) if dest.exists() else None
+        except (OSError,ValueError):existing=None
+        if existing!=raw:
             atomic_text(dest,raw.decode('utf-8'))
         # atomic_text writes UTF-8 without newline translation, including Windows.
         if read_limited(dest)!=raw: raise ValueError('Package write verification failed')

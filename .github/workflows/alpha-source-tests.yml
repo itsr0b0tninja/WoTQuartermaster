@@ -1,6 +1,9 @@
 name: Alpha source verification (no executable build)
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-source-tests.yml']
 permissions:
   contents: read
 jobs:

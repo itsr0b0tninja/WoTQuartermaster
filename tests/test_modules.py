@@ -43,6 +43,12 @@ class Modules(unittest.TestCase):
     def test_changed_package_rejected_before_execution(self):
         p=self.install('custom');path=self.store.path(p.digest);path.write_bytes(path.read_bytes()+b' ')
         rt=self.runtime(allow_third_party=True);self.assertTrue(rt.status['custom'].startswith('Invalid package'));self.assertFalse(rt.loaded)
+    def test_repair_empty_and_oversized_package(self):
+        p=Package.parse(EXAMPLE);self.store.install(EXAMPLE,approved_digest=p.digest)
+        for bad in (b'',b'x'*(MAX_BYTES+1)):
+            self.store.path(p.digest).write_bytes(bad)
+            self.store.install(EXAMPLE,approved_digest=p.digest)
+            self.assertEqual(self.store.read('example',self.store.entries['example']).raw,EXAMPLE)
     def test_no_unregistered_execution(self):
         (self.root/'modules'/'rogue.qmodule').write_bytes(make_package('rogue','Rogue','raise AssertionError("must not execute")'))
         rt=self.runtime(allow_third_party=True);self.assertFalse(rt.loaded);self.assertTrue((self.root/'modules'/'rogue.qmodule').exists())
