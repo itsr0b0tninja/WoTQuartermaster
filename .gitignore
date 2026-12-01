@@ -1,34 +1,18 @@
-# User-specific configuration and exported game data
-connector.ini
-data/
-*.wotreplay
-*.dds
-*.jsonl
-diagnostics*.json
-battle_context.json
-connector.json
-replay_import_status.json
-unified_battles.json
-*.log
-# Python and local build outputs
 __pycache__/
-*.pyc
-*.wotmod
-wot_connector_*/
-*.tmp
-*.bak
+*.py[cod]
 .venv/
 venv/
-build/
-dist/
-
-# Portable desktop local files
+portable-alpha/
 settings.ini
-logs/
-updates/
-components/
-.build-tools/
+.quartermaster-alpha
+.instance.lock
+.running
+/logs/
+/cache/
+/backups/
+/updates/
+/database/player/
 *.exe
-*.sqlite3
-*.sqlite3-wal
-*.sqlite3-shm
+*.spec
+/build/
+/dist/

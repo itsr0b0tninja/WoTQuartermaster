@@ -2,12 +2,20 @@
 
 Portable Windows companion for World of Tanks PC.
 
-## Rebuild
+## A-version rebuild
 
-The A-version rebuild is under development. A-v0.1.0 is application foundations only; no Alpha executable has been built or published yet. The new source will be kept separate from legacy code. Do not replace an existing v0.6.9 installation with the Alpha.
+A-v0.1.0 source review: application shell, portable settings, background tasks and local diagnostics. No Windows executable has been built or released. Use a new installation directory, never the legacy installation. Game integration, modules, database, backups and updater are later milestones.
 
-## Legacy v0.6.9
+Source-only development (Python 3.12+, with PySide6 and psutil):
 
-The complete previous repository tree, including its source, tests, workflows and documentation, is archived under [legacy/v0.6.9](legacy/v0.6.9/). The root `components.json` is retained unchanged for existing installations. Published releases and tags remain unchanged. Legacy workflows are archived, not active GitHub Actions workflows.
+```text
+python -m pip install -r requirements-alpha.txt
+python -m unittest discover -s tests -v
+python alpha_main.py --root path-to-new-alpha-folder
+```
 
-[Releases](https://github.com/itsr0b0tninja/WoTQuartermaster/releases)
+The four logging modes are Normal, Error, Debug (Alpha default), and Trace. No telemetry or game writes.
+
+## Legacy reference
+
+[legacy/v0.6.9](legacy/v0.6.9/) preserves the complete former repository, including its manifest, tests and workflows. Legacy updates are retired; archived workflows are not active. Historical releases and Git history are retained. The new Alpha manifest and release workflows will be introduced at their approved stages.
