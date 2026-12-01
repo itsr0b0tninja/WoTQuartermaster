@@ -20,7 +20,7 @@ class Foundations(unittest.TestCase):
     def test_invalid_settings(self):
         (self.root/'settings.ini').write_text('[Application]\nlog_mode=bad\nalways_on_top=maybe\n');s=Settings(self.root);self.assertEqual(s.values['log_mode'],'Debug');self.assertEqual(len(s.warnings),2);self.assertRaises(ValueError,s.update,log_mode='bad');self.assertEqual(s.values['log_mode'],'Debug')
     def test_game_detection(self):
-        self.assertIsNone(game_candidate(self.root));(self.root/'WorldOfTanks.exe').touch();(self.root/'version.xml').touch();self.assertEqual(game_candidate(self.root),self.root)
+        self.assertIsNone(game_candidate(self.root));(self.root/'WorldOfTanks.exe').touch();(self.root/'version.xml').touch();self.assertTrue(game_candidate(self.root).samefile(self.root))
     def test_mode_filters(self):
         l=self.log();l.normal('Core','N','normal');l.debug('Core','D','debug');l.trace('Core','T','trace');l.error('Core','E','error');self.assertEqual([x['event'] for x in l.records()],['N','D','E']);l.set_mode('Error');l.normal('Core','N2','normal');l.error('Core','E2','error');self.assertNotIn('N2',[x['event'] for x in l.records()]);l.set_mode('Trace',.02);l.trace('Core','T2','trace');time.sleep(.03);l.expire_trace();self.assertEqual(l.mode,'Error');self.assertIn('T2',[x['event'] for x in l.records()])
     def test_rotation_and_retention(self):
