@@ -6,8 +6,9 @@ from queue import Full
 from PySide6.QtCore import Qt, QTimer, QByteArray
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
-from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QButtonGroup,QScrollArea,QFrame,QLineEdit,QCheckBox,QComboBox,QFileDialog,QMessageBox,QPlainTextEdit,QDialog,QDialogButtonBox,QInputDialog,QApplication,QListWidget,QListWidgetItem)
+from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QButtonGroup,QScrollArea,QFrame,QLineEdit,QCheckBox,QComboBox,QFileDialog,QMessageBox,QPlainTextEdit,QDialog,QDialogButtonBox,QInputDialog,QApplication,QListWidget,QListWidgetItem,QTabWidget)
 from ..core.foundation import VERSION,MODES,detect_game,game_candidate,atomic_text
+from ..core.database import DataServices
 from ..core.modules import Runtime,ModuleStore,Package,EXAMPLE,OFFICIAL,read_limited,ModuleUnavailable
 
 GROUPS=(('',('Overview','General Settings')),('PLAYER',('Garage','Crew','Depot','Research')),('ADVISORS',('Playstyles','Performance','Finance','Progression','Configuration','Tactics')),('BATTLE',('Map atlas','Battle')),('SYSTEM',('Data Manager','Modules','Settings','Updates')))
@@ -23,7 +24,7 @@ class Window(QMainWindow):
     def __init__(self, paths, settings, log, tasks, events, health, runtime=None):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
-        self.owns_runtime=runtime is None; self.module_widgets={}; self.module_rows=None
+        self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.module_widgets={}; self.module_rows=None
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
         # overrides SW_SHOWMAXIMIZED with SW_SHOWNOACTIVATE in Qt's show_sys().
@@ -39,7 +40,7 @@ class Window(QMainWindow):
                 page=QWidget(); pl=QVBoxLayout(page); pl.setContentsMargins(20,16,20,16); pl.addWidget(label(name,'heading')); self.pages[name]=page; self.stack.addWidget(page)
                 if name=='Overview': self.overview(pl)
                 elif name=='Settings': self.app_settings(pl)
-                elif name=='Data Manager': self.diagnostics(pl)
+                elif name=='Data Manager': self.data_manager(pl)
                 elif name=='Modules': self.modules_page(pl)
                 elif name in self.runtime.pages: pass
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
@@ -55,6 +56,7 @@ class Window(QMainWindow):
         if not settings.values['game_path']:
             self.detection=tasks.submit('game-detection',lambda cancel:None if cancel.is_set() else detect_game())
         else:self.detection=None
+        self.db_start('Load catalogue',self.data.load)
         self.refresh()
         for warning in settings.warnings: self.statusBar().showMessage(warning); log.error('Core','SETTINGS_INVALID',warning)
     def navigate(self,name):
@@ -66,7 +68,7 @@ class Window(QMainWindow):
         l.addWidget(label('No account connected','heading')); l.addWidget(label('Credits —    Free XP —    Gold —    Bonds —','muted')); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
         self.module_health=label(self.runtime.summary(),'muted'); l.addWidget(self.module_health)
-        l.addWidget(label('Database: not initialised\nConnector: not installed\nBackups: not available','muted'))
+        self.db_health=label('Database: checking…','muted'); l.addWidget(self.db_health)
         b=QPushButton('Open diagnostics'); b.clicked.connect(lambda:self.navigate('Data Manager')); l.addWidget(b); l.addStretch()
     def modules_page(self,l):
         l.addWidget(label('Local module management · Alpha API 1','muted'))
@@ -210,6 +212,42 @@ class Window(QMainWindow):
         try:
             self.settings.update(game_path=p,**{k:'yes' if v.isChecked() else 'no' for k,v in self.checks.items() if v.isEnabled()}); self.log.normal('Core','SETTINGS_SAVED','Application settings saved'); self.events.emit('settings_changed',None); self.apply_topmost(); self.statusBar().showMessage('Settings saved',3000)
         except (OSError,ValueError) as e:self.log.error('Core','SETTINGS_SAVE_FAILED','Settings not saved',exception=e); QMessageBox.warning(self,'Settings not saved',str(e))
+    def data_manager(self,l):
+        tabs=QTabWidget(); l.addWidget(tabs,1)
+        databases=QWidget(); dl=QVBoxLayout(databases); tabs.addTab(databases,'Databases')
+        diagnostics=QWidget(); self.diagnostics(QVBoxLayout(diagnostics)); tabs.addTab(diagnostics,'Diagnostics')
+        dl.addWidget(label('Game reference database','heading'))
+        self.catalogue_label=label('No reference pack installed');dl.addWidget(self.catalogue_label)
+        row=QHBoxLayout();self.db_buttons=[]
+        for title,fn in [('Import QMPACK',self.import_pack),('Validate',lambda:self.db_start('Validate catalogue',self.data.verify)),('Details',self.pack_details)]:
+            b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.db_buttons.append(b)
+        dl.addLayout(row);dl.addWidget(label('Persistent player database','heading'));self.player_label=label('Checking…');dl.addWidget(self.player_label)
+        b=QPushButton('Check database integrity');b.clicked.connect(lambda:self.db_start('Check player database',self.data.check_player));dl.addWidget(b);self.db_buttons.append(b)
+        self.db_status=label('Local files only. No live account data collected.','muted');dl.addWidget(self.db_status);dl.addStretch()
+    def db_start(self,title,fn):
+        if self.db_job is not None:return
+        try:
+            self.db_action=title;self.db_job=self.tasks.submit('database-operation',fn,priority=20);self.db_status.setText(title+'…')
+            for b in self.db_buttons:b.setEnabled(False)
+        except (RuntimeError,Full) as e:self.db_status.setText('Database task unavailable; retry later.')
+    def import_pack(self):
+        path,_=QFileDialog.getOpenFileName(self,'Select private QMPACK','','QMPACK (*.qmpack *.bin);;All files (*)')
+        if path:self.db_start('Import QMPACK',lambda cancel:self.data.install(path,cancel))
+    def pack_details(self):
+        info=self.data.catalogue.status()
+        QMessageBox.information(self,'Catalogue details','No catalogue installed' if info is None else '\n'.join(f'{k}: {v}' for k,v in info.items())+'\nSHA-256: '+str(self.data.catalogue.sha))
+    def refresh_database(self):
+        if self.db_job is not None and self.db_job.done():
+            try:
+                result=self.db_job.result();self.db_status.setText(self.db_action+(' failed; original files preserved.' if isinstance(result,dict) and result.get('status','').startswith('Unavailable') else ' complete.'))
+            except Exception:self.db_status.setText(self.db_action+' failed. Existing files preserved; see diagnostics.')
+            self.db_job=None
+        for i,b in enumerate(self.db_buttons):b.setEnabled(self.db_job is None and (i not in (1,2) or self.data.catalogue.pack is not None))
+        p=self.data.player_summary; c=self.data.catalogue.pack
+        info=c.info() if c else None
+        self.catalogue_label.setText(('Revision '+str(info['revision'])+' · '+f"{info['sections']} sections · {info['indices']} retrieval indexes\n{info['rows']:,} source rows · {info['rules']} protected reference records\nLocal integrity validated at import; game compatibility not checked") if info else ('Catalogue unavailable; files preserved' if self.data.catalogue.error else 'No reference pack installed'))
+        self.player_label.setText(f"{p['status']} · Schema {p['schema'] if p['schema'] is not None else '—'}\nStored accounts: {p['accounts'] if p['accounts'] is not None else '—'} · Recorded battles: {p['battles'] if p['battles'] is not None else '—'}\nAwaiting Connector integration.")
+        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+('Offline candidate' if info else 'Unavailable')+'\nConnector: not installed\nBackups: not available')
     def diagnostics(self,l):
         l.addWidget(label('Diagnostics · local log viewer','muted'))
         self.history_job=None; self.clear_job=None; self.historical=False; self.history_records=[]; self.rendered_logs=None
@@ -297,7 +335,7 @@ class Window(QMainWindow):
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace(); self.poll_log_jobs()
+        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database()
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
@@ -356,6 +394,6 @@ class Window(QMainWindow):
                 self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if maximized else 'no')
                 self.log_window_state('WINDOW_STATE_SAVED',maximized)
         except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
-        self.timer.stop(); self.latency.stop()
+        self.timer.stop(); self.latency.stop(); self.tasks.cancel('database-operation')
         if self.owns_runtime:self.runtime.shutdown()
         event.accept()

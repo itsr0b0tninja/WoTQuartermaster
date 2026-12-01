@@ -4,7 +4,7 @@ Portable Windows companion for World of Tanks PC.
 
 ## A-version rebuild
 
-A-v0.1.1 source: application foundations plus versioned local module infrastructure. A-v0.1.0 is the accepted private test baseline. Use the existing Alpha installation or a fresh directory, never the legacy installation. The new version does not yet integrate with the game, create a player database, or provide online updates.
+A-v0.1.2 source: application, local modules and database foundations. A-v0.1.1 is the accepted private test baseline. Use the existing Alpha installation or a fresh directory, never the legacy installation. The new version creates a persistent player database and supports private local QMPACK import. It does not yet integrate with the game or provide online updates. See [database foundations](docs/alpha-database.md).
 
 Source-only development (Python 3.12+, with PySide6 and psutil):
 

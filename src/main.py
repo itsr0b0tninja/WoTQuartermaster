@@ -6,6 +6,7 @@ from .core.foundation import Paths,Settings,Tasks,Events,default_root,atomic_tex
 from .core.diagnostics import Diagnostics
 from .core.health import Health
 from .core.modules import ModuleStore,Runtime
+from .core.database import DataServices
 
 
 def main(argv=None):
@@ -26,6 +27,7 @@ def main(argv=None):
         if unclean:log.error('Recovery','UNCLEAN_SHUTDOWN','Previous session did not finish cleanly')
         atomic_text(marker,log.session+'\n'); log.normal('Core','STARTUP','Application startup',force=True)
         runtime=Runtime(ModuleStore(root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=unclean or args.safe_modules or settings.flag('safe_modules'))
+        runtime.data=DataServices(root,log)
         runtime.load()
         def unhandled(typ,exc,tb):
             log.crash(exc); app.exit(1)

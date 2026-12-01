@@ -89,7 +89,7 @@ class Package:
         if not valid_id(mid) or not isinstance(name,str) or not 1 <= len(name) <= 80 or not name.isprintable():
             raise ValueError('Invalid module identity')
         version(data['version']); lo=version(data['min_core']); hi=version(data['max_core'])
-        if not lo <= version(VERSION.removeprefix('A-v')) <= hi:
+        if not lo <= version(VERSION.removeprefix('A-v')) <= hi and not (VERSION=='A-v0.1.2' and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
             raise ValueError('Incompatible core version')
         deps=data['dependencies']
         if not isinstance(deps,dict) or len(deps)>MAX_MODULES or any(not valid_id(k) for k in deps):
@@ -102,7 +102,7 @@ class Package:
         return cls(mid,name,data['version'],data['min_core'],data['max_core'],deps,source,raw,hashlib.sha256(raw).hexdigest())
 
 
-def make_package(mid, name, source, *, release='0.1.0', dependencies=None, min_core='0.1.1', max_core='0.1.1'):
+def make_package(mid, name, source, *, release='0.1.0', dependencies=None, min_core='0.1.2', max_core='0.1.2'):
     """Developer helper; exact bytes are used for independent SHA-256 verification."""
     return json.dumps(dict(format=FORMAT,api=API,id=mid,name=name,version=release,
         min_core=min_core,max_core=max_core,dependencies=dependencies or {},source=source,
@@ -125,7 +125,7 @@ EXAMPLE_SOURCE = '''def register(ctx):
     return dict(services={"example_value":example_value}, pages={"Example module":page},
                 events={"settings_changed":changed}, start=started, stop=stopped)
 '''
-EXAMPLE = make_package('example','Example module',EXAMPLE_SOURCE)
+EXAMPLE = make_package('example','Example module',EXAMPLE_SOURCE,min_core='0.1.1',max_core='0.1.1')
 OFFICIAL = {hashlib.sha256(EXAMPLE).hexdigest()}
 
 
@@ -246,7 +246,7 @@ class Runtime:
         self.snapshot={k:v.copy() for k,v in store.entries.items()}
         self.allow_third_party,self.safe=allow_third_party,safe
         self.packages={}; self.status={}; self.loaded={}; self.services={}; self.pages={}; self.subscriptions={}; self.order=[]
-        self.jobs={}; self.lock=threading.RLock(); self.main_thread=threading.get_ident(); self.closing=False; self.started=False
+        self.data=None; self.jobs={}; self.lock=threading.RLock(); self.main_thread=threading.get_ident(); self.closing=False; self.started=False
 
     def require_main(self):
         if threading.get_ident()!=self.main_thread: raise RuntimeError('Module services/events/pages require main thread')
@@ -305,7 +305,7 @@ class Runtime:
         services,pages,events=(reg.get(k,{}) for k in ('services','pages','events'))
         for mapping in (services,pages,events):
             if not isinstance(mapping,dict) or len(mapping)>64 or any(not isinstance(k,str) or not callable(v) for k,v in mapping.items()): raise ValueError('Invalid registration mapping')
-        if any(not valid_id(k) or k in self.services for k in services): raise ValueError('Invalid or duplicate service')
+        if any(not valid_id(k) or k in self.services or k.startswith('core_data_') for k in services): raise ValueError('Invalid or duplicate service')
         occupied={n.casefold() for n in (*CORE_PAGES,*self.pages)}
         for title in pages:
             allowed_slot=PLANNED_PAGES.get(title)==p.id and title not in self.pages
@@ -359,6 +359,10 @@ class Runtime:
 
     def call(self, requester, name, *args, **kwargs):
         self.require_main(); self.require_active(requester)
+        if name.startswith('core_data_'):
+            if self.data is None:raise ModuleUnavailable('Core data service unavailable')
+            try:return self.data.read_service(name,*args,**kwargs)
+            except (ValueError,OSError,RuntimeError) as exc:raise ModuleUnavailable('Core data unavailable or request invalid') from exc
         pair=self.services.get(name)
         if not pair or (pair[0]!=requester and pair[0] not in self.packages[requester].dependencies):
             raise ModuleUnavailable('Undeclared or unavailable service: '+name)

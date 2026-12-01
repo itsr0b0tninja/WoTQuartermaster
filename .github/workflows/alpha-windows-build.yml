@@ -1,6 +1,9 @@
 name: Alpha Windows test and build
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
 permissions:
   contents: read
 jobs:
@@ -31,7 +34,7 @@ jobs:
           $root = Join-Path $env:RUNNER_TEMP "qm-source-$([guid]::NewGuid())"
           python alpha_main.py --root "$root" --smoke-test
           if ($LASTEXITCODE -ne 0) { throw 'Source smoke test failed' }
-          if (!(Test-Path "$root/settings.ini") -or (Test-Path "$root/.running")) { throw 'Source lifecycle failed' }
+          if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Source lifecycle failed' }
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Source navigation marker missing' }
       - name: Compile portable executable
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster alpha_main.py
@@ -42,7 +45,7 @@ jobs:
           $proc = Start-Process -FilePath "$PWD/dist/WoTQuartermaster.exe" -ArgumentList @('--root', ('"' + $root + '"'), '--smoke-test') -PassThru
           if (!$proc.WaitForExit(120000)) { Stop-Process -Id $proc.Id -Force; throw 'Executable startup timed out' }
           if ($proc.ExitCode -ne 0) { throw "Executable smoke failed: $($proc.ExitCode)" }
-          if (!(Test-Path "$root/settings.ini") -or (Test-Path "$root/.running")) { throw 'Compiled lifecycle failed' }
+          if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Compiled lifecycle failed' }
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Compiled navigation marker missing' }
           $hash = (Get-FileHash -Algorithm SHA256 dist/WoTQuartermaster.exe).Hash.ToLower()
           "$hash  WoTQuartermaster.exe" | Set-Content -Encoding ascii dist/WoTQuartermaster.exe.sha256
