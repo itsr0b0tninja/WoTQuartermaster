@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.1.4.1",
+      "version": "A-v0.1.5",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.1.4.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.1.4.1/WoTQuartermaster.exe",
-      "size": 51808117,
-      "sha256": "ed6ad2f40934e5e40c2d6610c01f5b89d434342188c1b437b796951db90e16a4",
-      "min_core": "A-v0.1.4",
-      "max_core": "A-v0.1.4.1",
+      "release": "A-v0.1.5",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.1.5/WoTQuartermaster.exe",
+      "size": 51812117,
+      "sha256": "db0d7c6efc6d01b2159a48db596998b9756741f735a10d692ffa8f40edcf5ce7",
+      "min_core": "A-v0.1.4.1",
+      "max_core": "A-v0.1.5",
       "player_schema": 1,
-      "notes": "Automatic updater acceptance test. No gameplay changes or game database downloads."
+      "notes": "Final foundation integration and stability."
     }
   }
 }
