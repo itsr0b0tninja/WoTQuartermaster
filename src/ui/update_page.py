@@ -17,7 +17,7 @@ class UpdatePage:
             b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.update_controls.append(b)
         l.addLayout(row);self.update_cancel=QPushButton('Cancel download / check');self.update_cancel.clicked.connect(self.cancel_update);l.addWidget(self.update_cancel);self.update_cancel.setEnabled(False)
     def update_idle(self):
-        return self.update_job is None and self.db_job is None and self.backup_job is None and not self.backups.pending.exists() and not self.update_shutdown
+        return self.update_job is None and self.db_job is None and self.backup_job is None and not self.backups.pending.exists() and not self.update_shutdown and not self.connector_installing
     def update_start(self,title,fn):
         if not self.update_idle():self.update_status.setText('Another maintenance operation is running; retry after it finishes.');return
         self.update_action=title;self.update_cancelled=False

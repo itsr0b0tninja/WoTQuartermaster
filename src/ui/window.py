@@ -230,9 +230,9 @@ class Window(QMainWindow,UpdatePage):
     def data_manager(self,l):
         tabs=QTabWidget(); self.data_tabs=tabs; l.addWidget(tabs,1)
         databases=QWidget(); dl=QVBoxLayout(databases); tabs.addTab(databases,'Databases')
-        connector=QWidget(); self.connector_page(QVBoxLayout(connector)); tabs.addTab(connector,'Connector')
         backups=QWidget(); self.backup_page(QVBoxLayout(backups)); tabs.addTab(backups,'Backups')
         diagnostics=QWidget(); self.diagnostics(QVBoxLayout(diagnostics)); tabs.addTab(diagnostics,'Diagnostics')
+        connector=QWidget(); self.connector_page(QVBoxLayout(connector)); tabs.addTab(connector,'Connector')
         dl.addWidget(label('Game reference database','heading'))
         self.catalogue_label=label('No reference pack installed');dl.addWidget(self.catalogue_label)
         row=QHBoxLayout();self.db_buttons=[]
@@ -252,7 +252,7 @@ class Window(QMainWindow,UpdatePage):
         self.connector_button=QPushButton('Install / repair Connector');self.connector_button.clicked.connect(self.install_connector);l.addWidget(self.connector_button)
         self.connector_label=label('Checking…');l.addWidget(self.connector_label);l.addStretch()
     def install_connector(self):
-        if self.connector_job is not None or self.update_job is not None or self.update_shutdown or self.backup_job is not None:
+        if self.connector_job is not None or self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.backups.pending.exists():
             self.statusBar().showMessage('Maintenance or connection check in progress; retry shortly.',3000);return
         game=self.settings.values['game_path'];region=self.connector_region.currentText()
         if region=='Choose region' or not game:QMessageBox.warning(self,'Connector','Save a valid game folder and select the correct region first.');return
@@ -286,7 +286,7 @@ class Window(QMainWindow,UpdatePage):
         self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
         balances=s.get('balances',{})
         self.balance_label.setText('    '.join(title+': '+(f'{balances[k]:,}' if balances.get(k) is not None else '—') for k,title in [('credits','Credits'),('free_xp','Free XP'),('gold','Gold'),('bonds','Bonds')]))
-        busy=self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.connector_installing
+        busy=self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.connector_installing or self.backups.pending.exists()
         if not busy and self.connector_job is None and time.monotonic()>=self.connector_next:
             game=self.settings.values['game_path']
             if not self.connector.meta.exists():
@@ -354,7 +354,7 @@ class Window(QMainWindow,UpdatePage):
         if not latest:return 'No verified backup'
         return ('Overdue' if self.backups.due(self.backup_rows) else 'Protected')+' · '+datetime.fromtimestamp(latest).strftime('%Y-%m-%d %H:%M')
     def backup_start(self,title,fn):
-        if self.update_job is not None or self.update_shutdown:return
+        if self.update_job is not None or self.update_shutdown or self.connector_installing:return
         if self.backup_job is not None:return
         try:
             self.backup_action=title
@@ -587,6 +587,8 @@ class Window(QMainWindow,UpdatePage):
         QTimer.singleShot(0,self,lambda:self.log_window_state('WINDOW_STATE_RESTORED',maximized))
         QTimer.singleShot(500,self,lambda:self.log_window_state('WINDOW_STATE_SETTLED',maximized) if self.isVisible() else None)
     def closeEvent(self,event):
+        if self.connector_installing and self.connector_job is not None and not self.connector_job.done():
+            self.statusBar().showMessage('Wait for Connector installation to finish.',3000);event.ignore();return
         if self.update_job is not None and not self.update_shutdown:
             self.cancel_update();event.ignore();return
         if self.backup_job is not None and self.backup_action=='Stage restore' and not self.backup_job.done():

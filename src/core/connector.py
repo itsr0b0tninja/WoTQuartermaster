@@ -68,7 +68,7 @@ class Connector:
     def __init__(self,root,player,log):
         self.root=Path(root);self.player=player;self.log=log
         self.folder=self.root/'cache'/'connector';self.meta=self.root/'components'/'connector.json'
-        self.scope=None;self.last=None;self.state=None;self.retired=set()
+        self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None
     def metadata(self):
         if not self.meta.exists():return None
         m=obj(read_bytes(self.meta,16384))
@@ -103,6 +103,9 @@ class Connector:
         for p,b in old.items():
             if b is not None:atomic_bytes(backup/('previous-installation.json' if p==self.meta else p.name),b)
         if cancel.is_set() or not updater.game_closed():raise ValueError('Installation cancelled or game running')
+        else:
+            previous=self.player.read(self.scope,'garage','selected')
+            if previous is not None:records.append(('garage','selected',previous['value'],'stale'))
         changed=[]
         try:
             for p,b in ((ini,config),(target,raw),(self.meta,json.dumps(m,sort_keys=True).encode())):
@@ -138,12 +141,13 @@ class Connector:
         patch=game_patch(game)
         if patch!=m['patch']:self.disconnect();return self.report('Game patch changed — reinstall Connector')
         path=Path(game)/'mods'/patch/MOD
+        if unsafe(Path(game)/'mods') or unsafe(path.parent):raise ValueError('Unsafe mods folder')
         if not path.exists() or m['version']!=VERSION or hashlib.sha256(read_bytes(path,1024*1024)).hexdigest()!=m['sha256']:
             self.disconnect();return self.report('Connector missing or different version — reinstall')
         p=self.folder/'connector.json'
         if unsafe(self.folder):raise ValueError('Unsafe cache')
         if not p.exists():self.disconnect();return self.report('Installed — waiting for game')
-        s=obj(read_bytes(p))
+        raw=read_bytes(p);s=obj(raw);digest=hashlib.sha256(raw).hexdigest()
         if not isinstance(s,dict) or type(s.get('schema')) is not int or s.get('schema')!=1 or s.get('connector_version')!=VERSION or s.get('installation')!=m['installation'] or s.get('region')!=m['region'] or s.get('game_version')!=patch:
             self.disconnect();return self.report('Waiting for current Connector session')
         heartbeat=s.get('heartbeat_at')
@@ -154,9 +158,11 @@ class Connector:
         if self.last and self.last[:2]!=marker:
             self.retired.add(self.last[:2])
         if marker in self.retired:raise ValueError('Retired session')
-        if self.last and self.last[:2]==marker and s['revision']<self.last[2]:raise ValueError('Out-of-order snapshot')
+        if self.last and self.last[:2]==marker:
+            if s['revision']<self.last[2] or (s['revision']==self.last[2] and digest!=self.last_digest):raise ValueError('Out-of-order or conflicting snapshot')
+        if len(self.retired)>4096:raise ValueError('Too many retired sessions; restart Quartermaster')
         if s.get('status')!='garage':
-            self.last=(*marker,s['revision']);self.disconnect()
+            self.last=(*marker,s['revision']);self.last_digest=digest;self.disconnect()
             return self.report({'starting':'Starting','stopped':'Game closed','outside_garage':'Outside garage','waiting_for_sync':'Waiting for account synchronisation','error':'Game collection failed'}.get(s.get('status'),'Unknown game state'))
         key=s.get('account');data=s.get('data');errors=s.get('field_errors')
         if not isinstance(key,str) or not HEX24.fullmatch(key) or not isinstance(data,dict) or not isinstance(errors,dict):raise ValueError('Missing account identity')
@@ -181,8 +187,14 @@ class Connector:
         records=[]
         for k,v in balances.items():
             if v is not None:records.append(('finance',k,v,'verified'))
+            else:
+                previous=self.player.read(self.scope,'finance',k)
+                if previous is not None:records.append(('finance',k,previous['value'],'stale'))
         if rows is not None:
             records.append(('garage','inventory',rows,'unverified' if any(v.get('field_errors') for v in rows) else 'verified'))
+        else:
+            previous=self.player.read(self.scope,'garage','inventory')
+            if previous is not None:records.append(('garage','inventory',previous['value'],'stale'))
         if 'selected_tank' not in errors:
             records.append(('garage','selected',selected,'unverified' if any(k in errors for k in ('tank_name','tank_tier','combat_xp')) else 'verified'))
         changed=[]
@@ -192,5 +204,5 @@ class Connector:
         if changed:
             self.player.write(self.scope,self.player.revision(self.scope),changed)
             self.log.debug('Connector','SNAPSHOT_SAVED',f'{len(changed)} changed account records persisted')
-        self.last=(*marker,s['revision'])
+        self.last=(*marker,s['revision']);self.last_digest=digest
         return self.report('Connected — garage' if rows is not None and not errors and not any(v.get('field_errors') for v in rows) else 'Connected — partial data',balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'])
