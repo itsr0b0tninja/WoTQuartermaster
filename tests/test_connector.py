@@ -89,3 +89,64 @@ class ConnectorTests(unittest.TestCase):
         self.s['field_errors']={'credits':'Unavailable'}
         self.poll()
         self.assertEqual(self.db.read(self.db.active,'finance','credits')['value'],100)
+
+    def section(self,name,value,status='ok',errors=None,stamp=None):
+        self.s['data'].setdefault('sections',{})[name]=dict(status=status,data=value,errors=errors or {},sampled_at=self.now if stamp is None else stamp,elapsed_ms=1)
+    def test_account_sections_preserve_and_recover(self):
+        self.section('crew',{'11':{'skills':['recon']}})
+        self.section('depot',{'SHELL':{'12':100}})
+        self.section('research',{'unlocked_item_ids':[2,3]})
+        self.section('configurations',[{'inventory_id':1,'vehicle':{'modules':{'gun':{'intCD':5}}}}])
+        self.s['data']['premium']=False;self.s['data']['premium_expiry']=None
+        self.assertIn('synchronising',self.poll()['state'])
+        a=self.db.active
+        self.assertEqual(self.db.read(a,'crew','roster')['value']['11']['skills'],['recon'])
+        self.assertEqual(self.db.read(a,'depot','stock')['quality'],'verified')
+        self.assertIs(self.db.read(a,'finance','premium')['value'],False)
+        revision=self.db.revision(a);self.s['revision']+=1;self.poll()
+        self.assertEqual(self.db.revision(a),revision)
+        self.s['revision']+=1
+        self.section('crew',{'11':{'skills':None}},'partial',{'crew.11.skills':'AttributeError'})
+        result=self.poll()
+        self.assertIn('partial',result['state'])
+        self.assertIn('crew.skills: AttributeError (1)',result['issues'])
+        self.assertEqual(self.db.read(a,'crew','roster')['value']['11']['skills'],['recon'])
+        self.assertEqual(self.db.read(a,'crew','roster')['quality'],'stale')
+        self.assertEqual(self.db.read(a,'crew','roster.partial')['quality'],'unverified')
+        self.s['revision']+=1
+        self.section('crew',{'11':{'skills':['recon','concealment']}})
+        self.poll()
+        self.assertEqual(self.db.read(a,'crew','roster')['quality'],'verified')
+        self.assertEqual(self.db.read(a,'crew','roster.partial')['quality'],'stale')
+        self.assertIsNone(self.db.read(a,'crew','roster.partial')['value'])
+    def test_section_age_and_scope(self):
+        self.section('depot',{'SHELL':{'12':100}})
+        self.poll();old=self.db.active
+        self.s['revision']+=1
+        self.section('depot',{'SHELL':{}},stamp=self.now-91)
+        self.assertEqual(self.poll()['coverage']['depot'],'stale')
+        self.assertEqual(self.db.read(old,'depot','stock')['value'],{'SHELL':{'12':100}})
+        self.s['revision']+=1;self.s['account']='c'*24
+        self.s['data']['sections']={}
+        self.poll()
+        self.assertIsNone(self.db.read(self.db.active,'depot','stock'))
+        self.s['revision']+=1;self.s['account']='b'*24
+        self.poll()
+        self.assertEqual(self.db.read(self.db.active,'depot','stock')['value'],{'SHELL':{'12':100}})
+    def test_invalid_section_cannot_overwrite(self):
+        self.section('crew',{'11':{'skills':[]}})
+        self.poll()
+        self.s['revision']+=1
+        self.section('crew',[],status='ok')
+        self.assertIn('Invalid',self.poll()['state'])
+        self.assertIsNone(self.db.active)
+        self.s['revision']+=1;self.s['data']['sections']={}
+        self.poll()
+        self.assertEqual(self.db.read(self.db.active,'crew','roster')['value'],{'11':{'skills':[]}})
+    def test_all_sections_complete_and_changed_only(self):
+        from src.core.connector import SECTIONS
+        for name,(_,_,shape) in SECTIONS.items():self.section(name,shape())
+        r=self.poll();self.assertEqual(r['state'],'Connected — garage')
+        self.assertEqual(set(r['coverage'].values()),{'ok'})
+        a=self.db.active;revision=self.db.revision(a)
+        self.s['revision']+=1;self.poll();self.assertEqual(self.db.revision(a),revision)

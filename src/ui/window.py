@@ -250,7 +250,9 @@ class Window(QMainWindow,UpdatePage):
             if m:self.connector_region.setCurrentText(m['region'])
         except Exception:pass
         self.connector_button=QPushButton('Install / repair Connector');self.connector_button.clicked.connect(self.install_connector);l.addWidget(self.connector_button)
-        self.connector_label=label('Checking…');l.addWidget(self.connector_label);l.addStretch()
+        self.connector_label=label('Checking…');l.addWidget(self.connector_label)
+        self.connector_coverage=label('Account sections: waiting for connection','muted');l.addWidget(self.connector_coverage)
+        l.addStretch()
     def install_connector(self):
         if self.connector_job is not None or self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.backups.pending.exists():
             self.statusBar().showMessage('Maintenance or connection check in progress; retry shortly.',3000);return
@@ -283,6 +285,12 @@ class Window(QMainWindow,UpdatePage):
             finally:self.connector_installing=False
         s=self.connector_state;state=s['state'];self.connector_header.setText('Connector: '+state)
         self.connector_label.setText(('Installing…' if self.connector_installing else state)+('\nRegion: '+s['region'].upper()+'\nGarage vehicles: '+str(s['garage_count'] if s['garage_count'] is not None else 'Unavailable') if 'region' in s else ''))
+        coverage=s.get('coverage',{})
+        summary='Account sections: '+str(sum(v=='ok' for v in coverage.values()))+'/'+str(len(coverage))+' complete' if coverage else 'Account sections: waiting for connection'
+        if coverage:summary+='\n'+'\n'.join(name.replace('_',' ').title()+': '+status for name,status in coverage.items())
+        issues=s.get('issues',[])
+        if issues:summary+='\n\nMissing fields (see Debug log for details):\n'+'\n'.join(issues[:6])
+        self.connector_coverage.setText(summary)
         self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
         balances=s.get('balances',{})
         self.balance_label.setText('    '.join(title+': '+(f'{balances[k]:,}' if balances.get(k) is not None else '—') for k,title in [('credits','Credits'),('free_xp','Free XP'),('gold','Gold'),('bonds','Bonds')]))

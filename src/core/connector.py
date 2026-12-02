@@ -2,13 +2,14 @@
 from __future__ import annotations
 import hashlib, json, math, os, re, sys, time, zipfile, io, tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 from uuid import uuid4
 from .foundation import game_candidate
 from .backups import unsafe
 from . import updater
 
-VERSION='0.1.0'
+VERSION='0.1.1'
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -16,6 +17,51 @@ MAX=8*1024*1024
 HEX24=re.compile(r'[a-f0-9]{24}\Z')
 HEX32=re.compile(r'[a-f0-9]{32}\Z')
 PATCH=re.compile(r'\d+\.\d+\.\d+\.\d+\Z')
+
+# Record keys stay within the existing account-scoped schema 1.
+SECTIONS={
+    'account_extra':('finance','account_resources',dict),
+    'research':('research','unlocks',dict),
+    'configurations':('garage','configurations',list),
+    'crew':('crew','roster',dict),
+    'depot':('depot','stock',dict),
+    'depot_details':('depot','details',dict),
+    'blueprints':('research','blueprints',dict),
+    'progression':('research','owned_paths',dict),
+    'discounts':('finance','discounts',dict),
+    'training_costs':('finance','crew_training_costs',dict),
+}
+SECTION_AGE=90
+def checked_errors(value):
+    if not isinstance(value,dict) or len(value)>257:raise ValueError('Invalid field errors')
+    if any(not isinstance(k,str) or len(k)>240 or not isinstance(v,str) or len(v)>80 for k,v in value.items()):raise ValueError('Invalid field error')
+    return value
+
+def safe_error_summary(section,errors):
+    # Only field names and exception classes, no row IDs, account names or values.
+    counts=Counter()
+    for path,err in errors.items():
+        field=path.rsplit('.',1)[-1]
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,63}',field):field='row'
+        if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,63}',err):err='Unavailable'
+        counts[(section,field,err)]+=1
+    return counts
+
+def checked_section(name,section,now):
+    if not isinstance(section,dict) or set(section)!={'status','data','errors','sampled_at','elapsed_ms'}:raise ValueError('Invalid section envelope')
+    status=section['status'];data=section['data'];errors=checked_errors(section['errors'])
+    stamp=section['sampled_at']
+    if type(stamp) not in (int,float) or not math.isfinite(stamp) or stamp>now+5 or not amount(section['elapsed_ms']):raise ValueError('Invalid section timing')
+    if status not in ('ok','partial','unavailable'):raise ValueError('Invalid section status')
+    if status=='unavailable':
+        if data is not None or not errors:raise ValueError('Invalid unavailable section')
+    elif type(data) is not SECTIONS[name][2] or bool(errors)!=(status=='partial'):
+        raise ValueError('Invalid section data or quality')
+    # Section size/depth is validated before SQLite writes. Legacy projections
+    # deliberately retain native field names; module-specific interpretation is later.
+    if len(json.dumps(data,ensure_ascii=True,allow_nan=False))>450000:raise ValueError('Oversized section')
+    if now-stamp>SECTION_AGE:return 'stale',None,errors
+    return status,data,errors
 
 def read_bytes(p,limit=MAX):
     if unsafe(p) or not p.is_file():raise ValueError('Expected regular local file')
@@ -49,7 +95,7 @@ def bundle():
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if z.namelist()!=[MEMBER] or z.getinfo(MEMBER).file_size>1024*1024 or z.testzip() is not None:raise ValueError('Invalid bundled Connector')
         b=z.read(MEMBER)
-        if b[:4]!=b'\x03\xf3\r\n' or b'0.1.0' not in b:raise ValueError('Incorrect Connector bytecode')
+        if b[:4]!=b'\x03\xf3\r\n' or VERSION.encode('ascii') not in b:raise ValueError('Incorrect Connector bytecode')
     return raw
 
 def atomic_bytes(path,raw):
@@ -68,7 +114,7 @@ class Connector:
     def __init__(self,root,player,log):
         self.root=Path(root);self.player=player;self.log=log
         self.folder=self.root/'cache'/'connector';self.meta=self.root/'components'/'connector.json'
-        self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None
+        self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None;self.last_coverage=None
     def metadata(self):
         if not self.meta.exists():return None
         m=obj(read_bytes(self.meta,16384))
@@ -118,7 +164,7 @@ class Connector:
     def disconnect(self):
         with self.player.lock:
             if self.scope==self.player.active:self.player.active=None
-        self.scope=None
+        self.scope=None;self.last_coverage=None
     def report(self,state,**kw):
         if state!=self.state:
             self.log.normal('Connector','CONNECTION_STATE',state,component_version=VERSION)
@@ -163,6 +209,7 @@ class Connector:
             return self.report({'starting':'Starting','stopped':'Game closed','outside_garage':'Outside garage','waiting_for_sync':'Waiting for account synchronisation','error':'Game collection failed'}.get(s.get('status'),'Unknown game state'))
         key=s.get('account');data=s.get('data');errors=s.get('field_errors')
         if not isinstance(key,str) or not HEX24.fullmatch(key) or not isinstance(data,dict) or not isinstance(errors,dict):raise ValueError('Missing account identity')
+        checked_errors(errors)
         balances={k:data.get(k) for k in ('credits','gold','bonds','free_xp')}
         if any(v is not None and not amount(v) for v in balances.values()):raise ValueError('Invalid balances')
         selected=data.get('selected_tank')
@@ -174,12 +221,23 @@ class Connector:
             for v in rows:
                 if not isinstance(v,dict) or not positive(v.get('inventory_id')) or not positive(v.get('tank_id')) or v['inventory_id'] in ids:raise ValueError('Invalid garage row')
                 ids.add(v['inventory_id'])
+                checked_errors(v.get('field_errors',{}))
                 for k in ('tier','nation_id','combat_xp'):
                     if v.get(k) is not None and not amount(v[k]):raise ValueError('Invalid vehicle field')
                 if v.get('name') is not None and not text(v['name'],512):raise ValueError('Invalid vehicle name')
+        premium=data.get('premium');expiry=data.get('premium_expiry')
+        if premium is not None and type(premium) is not bool:raise ValueError('Invalid premium flag')
+        if expiry is not None and not amount(expiry):raise ValueError('Invalid premium expiry')
+        sections=data.get('sections',{})
+        if not isinstance(sections,dict) or set(sections)-set(SECTIONS):raise ValueError('Invalid account sections')
+        parsed={name:checked_section(name,value,now) for name,value in sections.items()}
+        diagnostics=safe_error_summary('basic',errors)
+        for row in rows or []:diagnostics.update(safe_error_summary('garage',row.get('field_errors',{})))
+        for name,(_,_,err) in parsed.items():diagnostics.update(safe_error_summary(name,err))
+        coverage={name:parsed[name][0] if name in parsed else 'pending' for name in SECTIONS}
         if cancel.is_set():return self.report('Collection cancelled')
         if self.scope is None or (self.scope.region,self.scope.account,self.scope.session)!=(m['region'],key,s['session']):
-            self.scope=self.player.activate(m['region'],key,s['session'])
+            self.scope=self.player.activate(m['region'],key,s['session']);self.last_coverage=None
             self.log.normal('Connector','ACCOUNT_CONNECTED','Account recognised in configured region')
         records=[]
         for k,v in balances.items():
@@ -197,6 +255,37 @@ class Connector:
         else:
             previous=self.player.read(self.scope,'garage','selected')
             if previous is not None:records.append(('garage','selected',previous['value'],'stale'))
+        # Keep last known complete sections separate from new partial observations.
+        # An unavailable or partial collection must not erase prior verified data.
+        def capture(kind,k,value,status):
+            previous=self.player.read(self.scope,kind,k)
+            if status=='ok':
+                records.append((kind,k,value,'verified'))
+                if self.player.read(self.scope,kind,k+'.partial') is not None:
+                    records.append((kind,k+'.partial',None,'stale'))
+            else:
+                if previous is not None:
+                    records.append((kind,k,previous['value'],'stale'))
+                else:
+                    records.append((kind,k,value,'unverified' if status=='partial' else 'missing'))
+                if status=='partial':records.append((kind,k+'.partial',value,'unverified'))
+                elif self.player.read(self.scope,kind,k+'.partial') is not None:
+                    old=self.player.read(self.scope,kind,k+'.partial')
+                    records.append((kind,k+'.partial',old['value'],'stale'))
+        if 'premium' in data:
+            capture('finance','premium',premium,'ok' if premium is not None and 'premium' not in errors else 'unavailable')
+        if 'premium_expiry' in data:
+            capture('finance','premium_expiry',expiry,'ok' if 'premium_expiry' not in errors and (expiry is not None or premium is False) else 'unavailable')
+        for name,(status,value,_) in parsed.items():
+            kind,k,_=SECTIONS[name]
+            capture(kind,k,value,status)
+        # The coverage record changes only on status/field failure transitions.
+        detail=['%s.%s: %s (%d)'%(section,field,err,count) for (section,field,err),count in sorted(diagnostics.items())]
+        safe_detail=detail[:64]
+        if len(detail)>64:safe_detail.append('Additional field errors omitted: '+str(len(detail)-64))
+        health={'sections':coverage,'issues':safe_detail}
+        if sections:
+            records.append(('pending','connector_coverage',health,'unverified' if diagnostics or any(v!='ok' for v in coverage.values()) else 'verified'))
         changed=[]
         for kind,k,v,q in records:
             prev=self.player.read(self.scope,kind,k)
@@ -204,5 +293,12 @@ class Connector:
         if changed:
             self.player.write(self.scope,self.player.revision(self.scope),changed)
             self.log.debug('Connector','SNAPSHOT_SAVED',f'{len(changed)} changed account records persisted')
+        if health!=self.last_coverage:
+            if sections:
+                self.log.debug('Connector','SYNC_COVERAGE','; '.join(name+'='+status for name,status in coverage.items()))
+            for line in safe_detail:self.log.debug('Connector','FIELD_UNAVAILABLE',line)
+            self.last_coverage=health
         self.last=(*marker,s['revision']);self.last_digest=digest
-        return self.report('Connected — garage' if rows is not None and not errors and not any(v.get('field_errors') for v in rows) else 'Connected — partial data',balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'])
+        partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())
+        state='Connected — partial data' if partial else ('Connected — synchronising' if sections and 'pending' in coverage.values() else 'Connected — garage')
+        return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail)
