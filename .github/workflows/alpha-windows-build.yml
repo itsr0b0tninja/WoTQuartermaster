@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
-      GH_${{ github.token }}: TOKEN
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,8 +45,7 @@ jobs:
           jq -n --arg v "$tag" --arg sha "$hash" --argjson size "$size" --arg url "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/$tag/WoTQuartermaster.exe" '{schema:2,components:{desktop:{version:$v,asset:"WoTQuartermaster.exe",release:$v,url:$url,size:$size,sha256:$sha,min_core:"A-v0.1.4",max_core:"A-v0.1.4.1",player_schema:1,notes:"Automatic updater acceptance test. No gameplay changes or game database downloads."}}}' > components.json
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git show ef712e2129e7562a98ae434b0c33e56c2f446f24:.github/workflows/alpha-windows-build.yml > .github/workflows/alpha-windows-build.yml
-          git add components.json .github/workflows/alpha-windows-build.yml
+          git add components.json
           git commit -m 'Advertise verified A-v0.1.4.1 release'
           git push origin HEAD:main
           git fetch origin main
