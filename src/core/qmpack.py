@@ -89,7 +89,12 @@ class Pack:
             self.indices={n:(w,json.loads(c),r,h) for n,w,c,r,h in db.execute('SELECT name,key_width,columns_json,row_count,sha256 FROM retrieval_sections')}
             if not self.sections or not self.indices or len(self.sections)>256 or len(self.indices)>256:raise ValueError('Invalid catalogue section count')
     def info(self):
-        return dict(revision=self.reference['reference_revision'],sections=len(self.sections),rows=sum(s[3] for s in self.sections.values()),indices=len(self.indices),index_rows=sum(s[2] for s in self.indices.values()),rules=self.reference['rule_count'],compatibility='Not checked against live game',quality='Offline candidate')
+        info=dict(revision=self.reference['reference_revision'],sections=len(self.sections),rows=sum(s[3] for s in self.sections.values()),indices=len(self.indices),index_rows=sum(s[2] for s in self.indices.values()),rules=self.reference['rule_count'],compatibility='Not checked against live game',quality='Offline candidate')
+        local=self.manifest.get('local_definition_maintenance')
+        if isinstance(local,dict):
+            info['local_definitions']=local
+            if local.get('pending_members'):info['quality']='Offline candidate — changed definitions pending reconciliation'
+        return info
     def validate(self,cancel=None):
         total=0
         with closing(open_pack(self.path)) as db:
@@ -179,7 +184,7 @@ class Catalogue:
                 pack=Pack(p);self.pack=pack;self.sha=h;self.error=None
                 return pack.info()
             except (OSError,ValueError,TypeError,KeyError,sqlite3.Error) as e:self.error=str(e);raise
-    def install(self,source,cancel=None):
+    def install(self,source,cancel=None,before_activate=None):
         source=Path(source)
         if source.is_symlink() or not source.is_file():raise ValueError('Select a regular QMPACK file')
         fd,tmp=tempfile.mkstemp(prefix='.qmpack-',dir=self.root);p=Path(tmp)
@@ -199,6 +204,7 @@ class Catalogue:
                     if any(candidate.get(k)!=v for k,v in prior.items()):raise ValueError('Protected reference change requires review')
             with self.lock:
                 if cancel and cancel.is_set():raise ValueError('Cancelled')
+                if before_activate is not None:before_activate()
                 if dest.is_symlink():raise ValueError('Unsafe destination')
                 if not dest.exists():os.replace(p,dest)
                 elif file_hash(dest,cancel)!=sha:raise ValueError('Existing generation damaged; preserved')

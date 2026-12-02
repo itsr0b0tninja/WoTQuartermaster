@@ -183,7 +183,8 @@ class DataServices:
     """Read-only shared module interface. Core owns identity and all persistent writes."""
     def __init__(self,root,log):
         from .qmpack import Catalogue
-        self.log=log;self.player=PlayerDB(root);self.catalogue=Catalogue(root)
+        from .reference_maintenance import ReferenceMaintenance
+        self.log=log;self.player=PlayerDB(root);self.catalogue=Catalogue(root);self.reference=ReferenceMaintenance(self.catalogue,log)
         self.player_summary=self.player.status()
         if self.player.error:log.error('Database','PLAYER_DB_FAILED','Player database unavailable; original preserved')
         else:log.normal('Database','PLAYER_DB_READY','Player database schema 1 available')

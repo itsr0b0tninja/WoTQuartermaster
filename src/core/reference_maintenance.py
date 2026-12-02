@@ -1,13 +1,13 @@
 """Read-only, local incremental definition observations; never rewrite historical native facts."""
 from __future__ import annotations
-import gzip, hashlib, json, os, shutil, sqlite3, tempfile, time, zipfile
+import gzip, hashlib, json, os, sqlite3, tempfile, time, zipfile
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from .foundation import atomic_text, game_candidate
 from .connector import game_patch
 from .updater import game_closed
-from .qmpack import Pack, open_pack, canonical, digest, decode, key, file_hash, MAX_PACK
+from .qmpack import open_pack, canonical, digest, decode, key
 from .definition_xml import decode as xml_decode
 
 SCHEMA=1
@@ -89,6 +89,13 @@ def overlay(pack,gate):
             out[r[0]].append(list(r))
     return dict(out)
 
+def version_digest(root):
+    p=root/'version.xml'
+    if stamp(p)[0]>256*1024:raise ValueError('Version file size limit')
+    with p.open('rb') as f:raw=f.read(256*1024+1)
+    if len(raw)>256*1024:raise ValueError('Version file size limit')
+    return digest(raw)
+
 def stamp(p):
     s=p.stat()
     if p.is_symlink() or not p.is_file():raise ValueError('Unsafe game source')
@@ -113,6 +120,7 @@ def inventory(root,gate):
             for fn in files:
                 p=Path(current)/fn
                 if p.suffix.lower()!='.xml':continue
+                if not p.resolve().is_relative_to(res.resolve()):raise ValueError('Unsafe loose definition path')
                 name=safe_name(p.relative_to(root).as_posix());result[name]=stamp(p)
                 if len(result)>MAX_MEMBERS:raise ValueError('Source count limit')
     return result
@@ -177,24 +185,28 @@ class ReferenceMaintenance:
         root=game_candidate(game);gate=Gate(cancel,current,closed)
         try:
             gate.check(force=True)
-            patch=game_patch(root);version_raw=(root/'version.xml').read_bytes()
-            if len(version_raw)>256*1024:raise ValueError('Version file size limit')
-            version_hash=digest(version_raw);inv=inventory(root,gate);prior=read_state(self.path,old_sha,root)
+            patch=game_patch(root);version_hash=version_digest(root);inv=inventory(root,gate);prior=read_state(self.path,old_sha,root)
             if prior and prior.get('version_sha256')==version_hash and prior['inventory']==inv:
-                return result('No source changes',**{k:v for k,v in prior['summary'].items() if k!='status'},history=prior['history'])
+                summary=dict(prior['summary']);summary.update(hashed=0,decoded=0,changed=0)
+                return result('No source changes',**summary,history=prior['history'])
             base=historical(pack,gate);old=overlay(pack,gate);new={k:v[:] for k,v in old.items()}
-            current_hash={};decoded_count=0;read_count=0;read_bytes=0;visited=set()
+            current_hash={};decoded_count=0;read_count=0;read_bytes=0
+            overlay_bytes=sum(len(canonical(r)) for rs in new.values() for r in rs)
             def observe(name,raw):
-                nonlocal decoded_count,read_count,read_bytes
+                nonlocal decoded_count,read_count,read_bytes,overlay_bytes
                 gate.check();read_count+=1;read_bytes+=len(raw)
                 if len(raw)>MAX_MEMBER or read_bytes>MAX_RUN:raise ValueError('Definition read budget exceeded')
                 h=digest(raw);current_hash[name]=h
-                if h==base.get(name):new.pop(name,None);return
+                if h==base.get(name):
+                    overlay_bytes-=sum(len(canonical(r)) for r in new.pop(name,[]));return
                 if name in old and old[name][0][2]==h and old[name][0][3]!='removed':return
                 fmt,node=xml_decode(raw)
                 doc=json.dumps(node,ensure_ascii=True,separators=(',',':'),allow_nan=False)
                 if len(doc)>MAX_OVERLAY:raise ValueError('Decoded definition exceeds budget')
-                new[name]=[[name,i,h,'changed' if name in base else 'added',fmt,affected(name),doc[pos:pos+128*1024]] for i,pos in enumerate(range(0,len(doc),128*1024))]
+                replacement=[[name,i,h,'changed' if name in base else 'added',fmt,affected(name),doc[pos:pos+128*1024]] for i,pos in enumerate(range(0,len(doc),128*1024))]
+                overlay_bytes+=sum(len(canonical(r)) for r in replacement)-sum(len(canonical(r)) for r in new.get(name,[]))
+                if overlay_bytes>MAX_OVERLAY:raise ValueError('Local definition overlay budget exceeded')
+                new[name]=replacement
                 decoded_count+=1
             # On a patch change, recheck affected package inventory even if a
             # pack timestamp happens to match. Same-build unchanged packages
@@ -245,7 +257,7 @@ class ReferenceMaintenance:
             changed=sum(old.get(n)!=new.get(n) for n in set(old)|set(new))
             summary=dict(game_patch=patch,observed=len(current_hash),hashed=read_count,decoded=decoded_count,changed=changed,pending=len(new),affected=groups)
             gate.check(force=True)
-            if inventory(root,gate)!=inv or digest((root/'version.xml').read_bytes())!=version_hash:raise Deferred('Game files changed during check')
+            if inventory(root,gate)!=inv or version_digest(root)!=version_hash:raise Deferred('Game files changed during check')
             if self.catalogue.sha!=old_sha:raise Deferred('Catalogue changed during check')
             if changed:
                 fd,tmp=tempfile.mkstemp(prefix='.reference-candidate-',dir=self.catalogue.root);os.close(fd);p=Path(tmp)
@@ -255,10 +267,13 @@ class ReferenceMaintenance:
                     records=(r for n in sorted(new) for r in new[n])
                     write_overlay(p,records,meta,gate)
                     gate.check(force=True)
-                    if inventory(root,gate)!=inv or self.catalogue.sha!=old_sha or digest((root/'version.xml').read_bytes())!=version_hash:raise Deferred('Source or catalogue changed')
+                    if inventory(root,gate)!=inv or self.catalogue.sha!=old_sha or version_digest(root)!=version_hash:raise Deferred('Source or catalogue changed')
                     # Catalogue.install validates all checksums and protected
                     # rules, then atomically activates; cancellation gate stays live.
-                    self.catalogue.install(p,gate)
+                    def before_activate():
+                        gate.check(force=True)
+                        if inventory(root,gate)!=inv or self.catalogue.sha!=old_sha or version_digest(root)!=version_hash:raise Deferred('Source or catalogue changed before activation')
+                    self.catalogue.install(p,gate,before_activate=before_activate)
                     self.log.normal('Catalogue','REFERENCE_GENERATION_ACTIVATED',f'Changed definitions={changed}; pending reconciliation={len(new)}')
                 finally:p.unlink(missing_ok=True)
             status='Local definitions refreshed; reconciliation pending' if new else 'Supported definitions match baseline; native data unverified'

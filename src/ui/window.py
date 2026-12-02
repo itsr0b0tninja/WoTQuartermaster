@@ -29,7 +29,7 @@ class Window(QMainWindow,UpdatePage):
     def __init__(self, paths, settings, log, tasks, events, health, runtime=None):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
-        self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.module_widgets={}; self.module_rows=None
+        self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.reference_next=0; self.reference_result={}; self.reference_requested=False; self.module_widgets={}; self.module_rows=None
         self.connector=Connector(paths.root,self.data.player,log); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
@@ -238,9 +238,38 @@ class Window(QMainWindow,UpdatePage):
         row=QHBoxLayout();self.db_buttons=[]
         for title,fn in [('Import QMPACK',self.import_pack),('Validate',lambda:self.db_start('Validate catalogue',self.data.verify)),('Details',self.pack_details)]:
             b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.db_buttons.append(b)
-        dl.addLayout(row);dl.addWidget(label('Persistent player database','heading'));self.player_label=label('Checking…');dl.addWidget(self.player_label)
+        dl.addLayout(row)
+        dl.addWidget(label('Reference maintenance','heading'))
+        self.reference_label=label('Automatic checks when World of Tanks is closed.');dl.addWidget(self.reference_label)
+        self.reference_auto=QCheckBox('Automatically check for game data changes');self.reference_auto.setChecked(self.settings.flag('reference_auto'));self.reference_auto.toggled.connect(self.reference_toggle);dl.addWidget(self.reference_auto)
+        rr=QHBoxLayout();self.reference_button=QPushButton('Check for database changes');self.reference_button.clicked.connect(self.reference_request);rr.addWidget(self.reference_button)
+        self.reference_history=QPushButton('View maintenance history');self.reference_history.clicked.connect(self.show_reference_history);rr.addWidget(self.reference_history);dl.addLayout(rr)
+        dl.addWidget(label('Persistent player database','heading'));self.player_label=label('Checking…');dl.addWidget(self.player_label)
         b=QPushButton('Check database integrity');b.clicked.connect(lambda:self.db_start('Check player database',self.data.check_player));dl.addWidget(b);self.db_buttons.append(b)
         self.db_status=label('Local files only. Connector collection uses the current account.','muted');dl.addWidget(self.db_status);dl.addStretch()
+    def reference_toggle(self,enabled):
+        try:self.settings.update(reference_auto='yes' if enabled else 'no')
+        except (OSError,ValueError):
+            self.reference_auto.blockSignals(True);self.reference_auto.setChecked(self.settings.flag('reference_auto'));self.reference_auto.blockSignals(False);return
+        self.reference_next=0
+        if not enabled and self.db_action=='Reference maintenance' and self.db_job is not None:self.tasks.cancel('database-operation')
+    def reference_request(self):
+        self.reference_requested=True;self.reference_next=0;self.refresh_reference()
+    def show_reference_history(self):
+        rows=self.reference_result.get('history',[])
+        msg='\n'.join(datetime.fromtimestamp(r['time']).strftime('%Y-%m-%d %H:%M')+' | '+r['status']+' | Changed '+str(r.get('changed',0))+' | Pending '+str(r.get('pending',0)) for r in rows if isinstance(r,dict) and isinstance(r.get('time'),(float,int)) and isinstance(r.get('status'),str))
+        QMessageBox.information(self,'Reference maintenance history',msg or 'No completed maintenance checks in the current history.')
+    def refresh_reference(self):
+        busy=self.db_job is not None or self.backup_job is not None or self.update_job is not None or self.update_shutdown or self.connector_installing or self.backups.pending.exists()
+        self.reference_button.setEnabled(not busy and self.data.catalogue.pack is not None)
+        self.reference_history.setEnabled(bool(self.reference_result.get('history')))
+        if busy or self.data.catalogue.pack is None:return
+        game=self.settings.values['game_path']
+        if not game:
+            self.reference_label.setText('Select the World of Tanks folder in Settings to enable reference checks.');return
+        if not self.reference_requested and (not self.settings.flag('reference_auto') or time.monotonic()<self.reference_next):return
+        self.reference_requested=False;self.reference_next=time.monotonic()+120
+        self.db_start('Reference maintenance',lambda cancel:self.data.reference.check(game,cancel,current=lambda:self.settings.values['game_path']==game))
     def connector_page(self,l):
         l.addWidget(label('Read-only Connector '+CONNECTOR_VERSION,'heading'))
         l.addWidget(label('Set and save the World of Tanks folder in Settings. Select your actual account region. Close the game before installing or updating the Connector.'))
@@ -353,7 +382,16 @@ class Window(QMainWindow,UpdatePage):
     def refresh_database(self):
         if self.db_job is not None and self.db_job.done():
             try:
-                result=self.db_job.result();self.db_status.setText(self.db_action+(' failed; original files preserved.' if isinstance(result,dict) and result.get('status','').startswith('Unavailable') else ' complete.'))
+                result=self.db_job.result()
+                if isinstance(result,dict) and result.get('kind')=='reference-maintenance':
+                    if 'history' not in result and 'history' in self.reference_result:result['history']=self.reference_result['history']
+                    self.reference_result=result;msg=result['status']
+                    if 'game_patch' in result:msg+='\nInstalled patch: '+result['game_patch']+' | Definitions observed: '+str(result['observed'])+' | Reconciliation pending: '+str(result['pending'])
+                    if result.get('affected'):msg+='\nAffected: '+', '.join(result['affected'])
+                    self.reference_label.setText(msg);self.db_status.setText(msg)
+                    if msg.startswith('Deferred'):self.reference_next=time.monotonic()+30
+                else:self.db_status.setText(self.db_action+(' failed; original files preserved.' if isinstance(result,dict) and result.get('status','').startswith('Unavailable') else ' complete.'))
+                if self.db_action=='Import QMPACK':self.reference_next=0;self.reference_result={}
             except Exception:self.db_status.setText(self.db_action+' failed. Existing files preserved; see diagnostics.')
             self.db_job=None
         for i,b in enumerate(self.db_buttons):b.setEnabled(self.db_job is None and (i not in (1,2) or self.data.catalogue.pack is not None))
@@ -361,7 +399,7 @@ class Window(QMainWindow,UpdatePage):
         info=c.info() if c else None
         self.catalogue_label.setText(('Revision '+str(info['revision'])+' · '+f"{info['sections']} sections · {info['indices']} retrieval indexes\n{info['rows']:,} source rows · {info['rules']} protected reference records\nLocal integrity validated at import; game compatibility not checked") if info else ('Catalogue unavailable; files preserved' if self.data.catalogue.error else 'No reference pack installed'))
         self.player_label.setText(f"{p['status']} · Schema {p['schema'] if p['schema'] is not None else '—'}\nStored accounts: {p['accounts'] if p['accounts'] is not None else '—'} · Recorded battles: {p['battles'] if p['battles'] is not None else '—'}\nAccount data collected locally by Connector.")
-        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+('Offline candidate' if info else 'Unavailable')+ '\nConnector: '+self.connector_state['state']+'\nBackups: '+self.backup_health())
+        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+(info['quality'] if info else 'Unavailable')+ '\nConnector: '+self.connector_state['state']+'\nBackups: '+self.backup_health())
     def backup_page(self,l):
         l.addWidget(label('Local backups · automatic every 24 hours · retain latest three verified','muted'))
         self.backup_label=label('Checking backup status…');l.addWidget(self.backup_label)
@@ -575,7 +613,7 @@ class Window(QMainWindow,UpdatePage):
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates(); self.refresh_connector()
+        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates(); self.refresh_connector(); self.refresh_reference()
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
