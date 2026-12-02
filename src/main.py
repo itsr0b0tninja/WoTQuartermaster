@@ -62,7 +62,7 @@ def main(argv=None):
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
             phase_started=time.monotonic()
-            window=Window(paths,settings,log,tasks,events,health,runtime); window.update_auto_enabled=not (args.smoke_test or args.update_health); window.show_restored()
+            window=Window(paths,settings,log,tasks,events,health,runtime,update_health_pending=bool(args.update_health)); window.update_auto_enabled=not (args.smoke_test or args.update_health); window.show_restored()
             log.debug('Performance','STARTUP_WINDOW','Window construction and display request',duration_ms=round((time.monotonic()-phase_started)*1000,1))
             QTimer.singleShot(0,lambda:log.debug('Performance','STARTUP_EVENT_LOOP','First event-loop dispatch',duration_ms=round((time.monotonic()-started)*1000,1)))
             if args.update_health:
@@ -74,7 +74,7 @@ def main(argv=None):
                     except Exception as e:log.error('Updater','HEALTH_FAILED','Update health failed',exception=e);app.exit(1);return
                     def committed():
                         state=updater.phase(updater.transaction(root,args.update_health))
-                        if state=='committed':window.update_auto_enabled=True;window.update_next=__import__('time').monotonic()+3600;window.setEnabled(True);window.navigate('Updates');window.update_status.setText('Update installed and verified.');log.normal('Updater','HEALTH_CONFIRMED','Update successful')
+                        if state=='committed':window.update_health_pending=False;window.update_auto_enabled=True;window.update_next=__import__('time').monotonic()+3600;window.setEnabled(True);window.navigate('Updates');window.update_status.setText('Update installed and verified.');log.normal('Updater','HEALTH_CONFIRMED','Update successful')
                         elif state in ('rolled-back','abandoned'):app.exit(1)
                         else:
                             guard=QLockFile(str(root/'updates'/'.update.lock'))

@@ -6,7 +6,7 @@ from ..core import updater as u
 
 class UpdatePage:
     def updates_page(self,l):
-        self.update_manifest={};self.update_rows=[];self.update_job=None;self.update_action='';self.update_next=0;self.update_shutdown=False;self.update_cancelled=False;self.update_auto_enabled=True
+        self.update_manifest={};self.update_rows=[];self.update_job=None;self.update_action='';self.update_next=0;self.update_shutdown=False;self.update_cancelled=False;self.update_auto_enabled=True;self.staging_cleanup_pending=True;self.staging_cleanup_next=0
         self.update_status=QLabel('No update check yet.');self.update_status.setWordWrap(True);l.addWidget(self.update_status)
         self.update_notice=QLabel('Single development stream · Game database distribution awaiting permission.');self.update_notice.setWordWrap(True);l.addWidget(self.update_notice)
         self.update_list=QListWidget();l.addWidget(self.update_list,1)
@@ -80,6 +80,12 @@ class UpdatePage:
             try:
                 v=self.update_job.result()
                 if self.update_cancelled:self.update_status.setText('Cancelled; installed components unchanged.')
+                elif self.update_action=='Cleaning old update files':
+                    if v is None:self.staging_cleanup_next=time.monotonic()+5
+                    else:
+                        removed,reclaimed,deferred=v;self.staging_cleanup_pending=False
+                        self.log.normal('Updater','STAGING_CLEANUP',f'Removed={removed}; reclaimed bytes={reclaimed}; retained uncertain={deferred}')
+                    self.update_status.setText('Old update file cleanup complete.' if v is not None else 'Update file cleanup deferred.')
                 elif self.update_action=='Checking GitHub':
                     self.update_manifest,rows,holds=v;self.update_show(rows,holds)
                     self.update_status.setText('Checked GitHub. Select updates to install.' if rows else 'Checked GitHub. No components advertised yet.')
@@ -91,7 +97,11 @@ class UpdatePage:
                     self.close();return
             except Exception as e:
                 self.update_status.setText('Update deferred: '+str(e));self.log.error('Updater','UPDATE_DEFERRED','Update operation failed; installed files retained',exception=e)
-            self.update_job=None;self.update_next=time.monotonic()+3600
+            if self.update_action!='Cleaning old update files':self.update_next=time.monotonic()+3600
+            else:self.staging_cleanup_next=time.monotonic()+5
+            self.update_job=None
+        if self.staging_cleanup_pending and not self.update_health_pending and getattr(sys,'frozen',False) and self.backup_scanned and self.update_idle() and time.monotonic()>=self.staging_cleanup_next:
+            self.update_start('Cleaning old update files',lambda c:u.cleanup_staging(self.paths.root,c))
         if self.update_auto_enabled and getattr(sys,'frozen',False) and self.settings.flag('update_checks') and self.backup_scanned and self.update_idle() and time.monotonic()>=self.update_next and not u.active_token(self.paths.root):
             self.check_updates()
         for b in self.update_controls:b.setEnabled(self.update_idle())

@@ -453,6 +453,46 @@ def confirm_health(root,token,window):
     if any(window.runtime.status.get(n)!='Loaded' for n in p['expected_modules']):raise ValueError('Updated module failed startup')
     save_json(inside(tx,'healthy.json'),{'token':token,'version':VERSION})
 
+def cleanup_staging(root,cancel=None):
+    """Keep the latest verified rollback and all uncertain or unfinished work.
+    Called by the desktop under its installation lock, with no other update task.
+    The helper's update lock prevents racing recovery or a committing helper.
+    """
+    from PySide6.QtCore import QLockFile
+    root=Path(root).resolve();updates=updates_dir(root)
+    guard=QLockFile(str(inside(updates,'.update.lock')))
+    if not guard.tryLock(0):return None
+    try:
+        if active_token(root) is not None:return None
+        previous=inside(updates,'previous.json')
+        if not previous.is_file():return (0,0,0)
+        token=read_json(previous)['token'];keep=transaction(root,token)
+        plan=plan_read(keep)
+        if phase(keep)!='committed' or plan['new_core']!=VERSION:return (0,0,0)
+        verify_side(keep,plan,'old',cancel)
+        staging=inside(updates,'staging')
+        removed=0;reclaimed=0;deferred=0
+        for entry in sorted(staging.iterdir()):
+            cancelled(cancel)
+            if entry.name==token or not TOKEN.fullmatch(entry.name):continue
+            try:
+                if unsafe(entry) or not entry.is_dir():continue
+                if phase(entry) not in ('committed','rolled-back','abandoned'):continue
+                plan_read(entry)
+                size=0
+                for folder,dirs,names in os.walk(entry,followlinks=False):
+                    for name in dirs+names:
+                        cancelled(cancel)
+                        p=Path(folder)/name
+                        if unsafe(p) or not (p.is_dir() or p.is_file()):raise ValueError('Unsafe staging content')
+                        if p.is_file():size+=p.stat().st_size
+                shutil.rmtree(entry)
+                removed+=1;reclaimed+=size
+            except (OSError,ValueError,KeyError,TypeError):
+                cancelled(cancel);deferred+=1
+        return removed,reclaimed,deferred
+    finally:guard.unlock()
+
 def prepare_rollback(root,backups,cancel):
     root=Path(root).resolve();prior=read_json(inside(updates_dir(root),'previous.json'))['token'];oldtx=transaction(root,prior);p=plan_read(oldtx)
     if core_tuple(p['old_core'])<core_tuple('A-v0.1.4'):raise ValueError('Previous version predates the update health protocol')

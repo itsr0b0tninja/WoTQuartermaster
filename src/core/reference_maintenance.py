@@ -133,12 +133,23 @@ def block_rows(records):
         buf.append(row);size+=n
     if buf:yield buf
 
+def check_protection_triggers(c):
+    # Exact reviewed SQL from the private catalogue's public-safe schema.
+    expected=set()
+    for table in ('qm_reference_rules','qm_reference_manifest'):
+        for operation in ('INSERT','UPDATE','DELETE'):
+            name=f'protect_{table}_{operation.lower()}'
+            sql=f"CREATE TRIGGER {name} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'reference rules require reviewed versioned replacement'); END"
+            expected.add((name,table,sql))
+    actual=set(c.execute("SELECT name,tbl_name,sql FROM sqlite_schema WHERE type='trigger'"))
+    if actual and actual!=expected:raise ValueError('Unexpected or incomplete protection triggers in pack')
+
 def write_overlay(path,records,meta,gate):
     # Operate only on a disposable local copy. All affected source/index rows
     # commit together; historical source sections, source hash and rules stay intact.
     with closing(sqlite3.connect(path)) as c,c:
         c.execute('PRAGMA trusted_schema=OFF')
-        if c.execute("SELECT count(*) FROM sqlite_schema WHERE type='trigger'").fetchone()[0]:raise ValueError('Unexpected triggers in pack')
+        check_protection_triggers(c)
         existing=c.execute('SELECT id FROM sections WHERE name=?',(SECTION,)).fetchone()
         if existing:
             ident=existing[0];c.execute('DELETE FROM blocks WHERE section=?',(ident,))

@@ -26,9 +26,10 @@ def label(text, name=None):
     return l
 
 class Window(QMainWindow,UpdatePage):
-    def __init__(self, paths, settings, log, tasks, events, health, runtime=None):
+    def __init__(self, paths, settings, log, tasks, events, health, runtime=None, update_health_pending=False):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
+        self.update_health_pending=update_health_pending
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.reference_next=0; self.reference_result={}; self.reference_requested=False; self.module_widgets={}; self.module_rows=None
         self.connector=Connector(paths.root,self.data.player,log); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
@@ -260,7 +261,7 @@ class Window(QMainWindow,UpdatePage):
         msg='\n'.join(datetime.fromtimestamp(r['time']).strftime('%Y-%m-%d %H:%M')+' | '+r['status']+' | Changed '+str(r.get('changed',0))+' | Pending '+str(r.get('pending',0)) for r in rows if isinstance(r,dict) and isinstance(r.get('time'),(float,int)) and isinstance(r.get('status'),str))
         QMessageBox.information(self,'Reference maintenance history',msg or 'No completed maintenance checks in the current history.')
     def refresh_reference(self):
-        busy=self.db_job is not None or self.backup_job is not None or self.update_job is not None or self.update_shutdown or self.connector_installing or self.backups.pending.exists()
+        busy=self.update_health_pending or self.db_job is not None or self.backup_job is not None or self.update_job is not None or self.update_shutdown or self.connector_installing or self.backups.pending.exists()
         self.reference_button.setEnabled(not busy and self.data.catalogue.pack is not None)
         self.reference_history.setEnabled(bool(self.reference_result.get('history')))
         if busy or self.data.catalogue.pack is None:return
