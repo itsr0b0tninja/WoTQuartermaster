@@ -1,4 +1,4 @@
-"""Verify actual A-v0.1.5 helper updating to separately compiled A-v0.2.0.
+"""Verify actual A-v0.2.0 helper updating to separately compiled A-v0.2.1.
 Synthetic catalogue and account; no private data, no game files.
 """
 import json,shutil,subprocess,sys,tempfile,threading
@@ -13,13 +13,13 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue
 from test_database import fixture
-assert VERSION=='A-v0.1.5'
-NEXT='A-v0.2.0'
+assert VERSION=='A-v0.2.0'
+NEXT='A-v0.2.1'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
     shutil.copy2(old_exe,root/u.EXE)
-    db=PlayerDB(root);a=db.activate('eu','synthetic','ci');db.add_battles(a,[('test',{'xp':3})])
+    db=PlayerDB(root);a=db.activate('eu','synthetic','ci');db.add_battles(a,[('test',{'xp':3})]);db.write(a,db.revision(a),[('finance','credits',123456,'verified'),('crew','roster',{'11':{'skills':['recon']}},'verified')])
     cat=Catalogue(root);pack=root.parent/'synthetic.qmpack';fixture(pack);cat.install(pack)
     original_digest=cat.sha
     Settings(root).update(safe_modules='yes',update_checks='no',game_path='')
@@ -40,7 +40,10 @@ def main():
         assert u.active_token(root) is None
         assert u.read_json(tx/'healthy.json')=={'token':token,'version':NEXT}
         u.verify(root/u.EXE,e)
-        assert PlayerDB(root).status()['battles']==1
+        restored=PlayerDB(root);assert restored.status()['battles']==1
+        a=restored.activate('eu','synthetic','ci-readback')
+        assert restored.read(a,'finance','credits')['value']==123456
+        assert restored.read(a,'crew','roster')['value']=={'11':{'skills':['recon']}}
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha==original_digest
         assert Settings(root).flag('safe_modules')
         assert not Settings(root).flag('update_checks')

@@ -240,21 +240,6 @@ class Connector:
             self.scope=self.player.activate(m['region'],key,s['session']);self.last_coverage=None
             self.log.normal('Connector','ACCOUNT_CONNECTED','Account recognised in configured region')
         records=[]
-        for k,v in balances.items():
-            if v is not None:records.append(('finance',k,v,'verified'))
-            else:
-                previous=self.player.read(self.scope,'finance',k)
-                if previous is not None:records.append(('finance',k,previous['value'],'stale'))
-        if rows is not None:
-            records.append(('garage','inventory',rows,'unverified' if any(v.get('field_errors') for v in rows) else 'verified'))
-        else:
-            previous=self.player.read(self.scope,'garage','inventory')
-            if previous is not None:records.append(('garage','inventory',previous['value'],'stale'))
-        if 'selected_tank' not in errors:
-            records.append(('garage','selected',selected,'unverified' if any(k in errors for k in ('tank_name','tank_tier','combat_xp')) else 'verified'))
-        else:
-            previous=self.player.read(self.scope,'garage','selected')
-            if previous is not None:records.append(('garage','selected',previous['value'],'stale'))
         # Keep last known complete sections separate from new partial observations.
         # An unavailable or partial collection must not erase prior verified data.
         def capture(kind,k,value,status):
@@ -266,25 +251,33 @@ class Connector:
             else:
                 if previous is not None:
                     records.append((kind,k,previous['value'],'stale'))
-                else:
+                elif status!='pending':
                     records.append((kind,k,value,'unverified' if status=='partial' else 'missing'))
                 if status=='partial':records.append((kind,k+'.partial',value,'unverified'))
                 elif self.player.read(self.scope,kind,k+'.partial') is not None:
                     old=self.player.read(self.scope,kind,k+'.partial')
                     records.append((kind,k+'.partial',old['value'],'stale'))
+        for k,v in balances.items():
+            if v is not None and k not in errors:records.append(('finance',k,v,'verified'))
+            else:
+                previous=self.player.read(self.scope,'finance',k)
+                if previous is not None:records.append(('finance',k,previous['value'],'stale'))
+        capture('garage','inventory',rows,'unavailable' if rows is None else ('partial' if any(v.get('field_errors') for v in rows) else 'ok'))
+        capture('garage','selected',selected,'unavailable' if 'selected_tank' in errors else ('partial' if any(k in errors for k in ('tank_name','tank_tier','combat_xp')) else 'ok'))
         if 'premium' in data:
             capture('finance','premium',premium,'ok' if premium is not None and 'premium' not in errors else 'unavailable')
         if 'premium_expiry' in data:
             capture('finance','premium_expiry',expiry,'ok' if 'premium_expiry' not in errors and (expiry is not None or premium is False) else 'unavailable')
-        for name,(status,value,_) in parsed.items():
-            kind,k,_=SECTIONS[name]
-            capture(kind,k,value,status)
+        if 'sections' in data:
+            for name,(kind,k,_) in SECTIONS.items():
+                status,value,_=parsed.get(name,('pending',None,{}))
+                capture(kind,k,value,status)
         # The coverage record changes only on status/field failure transitions.
         detail=['%s.%s: %s (%d)'%(section,field,err,count) for (section,field,err),count in sorted(diagnostics.items())]
         safe_detail=detail[:64]
         if len(detail)>64:safe_detail.append('Additional field errors omitted: '+str(len(detail)-64))
         health={'sections':coverage,'issues':safe_detail}
-        if sections:
+        if 'sections' in data:
             records.append(('pending','connector_coverage',health,'unverified' if diagnostics or any(v!='ok' for v in coverage.values()) else 'verified'))
         changed=[]
         for kind,k,v,q in records:
@@ -294,11 +287,11 @@ class Connector:
             self.player.write(self.scope,self.player.revision(self.scope),changed)
             self.log.debug('Connector','SNAPSHOT_SAVED',f'{len(changed)} changed account records persisted')
         if health!=self.last_coverage:
-            if sections:
+            if 'sections' in data:
                 self.log.debug('Connector','SYNC_COVERAGE','; '.join(name+'='+status for name,status in coverage.items()))
             for line in safe_detail:self.log.debug('Connector','FIELD_UNAVAILABLE',line)
             self.last_coverage=health
         self.last=(*marker,s['revision']);self.last_digest=digest
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())
-        state='Connected — partial data' if partial else ('Connected — synchronising' if sections and 'pending' in coverage.values() else 'Connected — garage')
+        state='Connected — partial data' if partial else ('Connected — synchronising' if 'sections' in data and 'pending' in coverage.values() else 'Connected — garage')
         return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail)
