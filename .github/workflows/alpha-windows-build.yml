@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.2.2.2 notification recovery hotfix.
+# Approved A-v0.2.2.2 notification recovery hotfix; preserve bundled Example compatibility.
 on:
   workflow_dispatch:
   push:
