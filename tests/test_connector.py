@@ -150,3 +150,24 @@ class ConnectorTests(unittest.TestCase):
         self.assertEqual(set(r['coverage'].values()),{'ok'})
         a=self.db.active;revision=self.db.revision(a)
         self.s['revision']+=1;self.poll();self.assertEqual(self.db.revision(a),revision)
+
+    def test_optional_loot_box_unknown_not_empty(self):
+        from src.core.connector import SECTIONS
+        for name,(_,_,shape) in SECTIONS.items():self.section(name,shape())
+        self.section('depot',{'SHELL':{'12':100},'LOOT_BOX':None,'LOOT_BOX_status':'unavailable'})
+        r=self.poll();self.assertEqual(r['state'],'Connected — garage')
+        self.assertEqual(r['optional_inventory'],{'LOOT_BOX':'unavailable'})
+        a=self.db.active
+        row=self.db.read(a,'depot','stock')
+        self.assertIsNone(row['value']['LOOT_BOX'])
+        self.assertEqual(row['value']['LOOT_BOX_status'],'unavailable')
+        self.s['revision']+=1
+        self.section('depot',{'SHELL':{'12':100},'LOOT_BOX':{},'LOOT_BOX_status':'ok'})
+        self.assertEqual(self.poll()['optional_inventory']['LOOT_BOX'],'ok')
+        self.s['revision']+=1
+        self.section('depot',{'SHELL':None,'LOOT_BOX':None,'LOOT_BOX_status':'unavailable'},'partial',{'SHELL':'Unavailable'})
+        self.assertIn('partial',self.poll()['state'])
+        self.assertEqual(self.db.read(a,'depot','stock')['value']['SHELL'],{'12':100})
+    def test_invalid_optional_inventory_rejected(self):
+        self.section('depot',{'LOOT_BOX':{},'LOOT_BOX_status':'unavailable'})
+        self.assertIn('Invalid',self.poll()['state'])

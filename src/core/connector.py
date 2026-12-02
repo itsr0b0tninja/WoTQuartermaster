@@ -9,7 +9,7 @@ from .foundation import game_candidate
 from .backups import unsafe
 from . import updater
 
-VERSION='0.1.1'
+VERSION='0.1.2'
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -235,6 +235,15 @@ class Connector:
         for row in rows or []:diagnostics.update(safe_error_summary('garage',row.get('field_errors',{})))
         for name,(_,_,err) in parsed.items():diagnostics.update(safe_error_summary(name,err))
         coverage={name:parsed[name][0] if name in parsed else 'pending' for name in SECTIONS}
+        optional={}
+        depot_status,depot_data,_=parsed.get('depot',('pending',None,{}))
+        if isinstance(depot_data,dict) and 'LOOT_BOX_status' in depot_data:
+            box_status=depot_data['LOOT_BOX_status'];boxes=depot_data.get('LOOT_BOX')
+            if box_status not in ('ok','unavailable','error') or (box_status=='ok' and not isinstance(boxes,dict)) or (box_status!='ok' and boxes is not None) or (box_status=='error' and depot_status!='partial'):raise ValueError('Invalid optional loot-box observation')
+            optional['LOOT_BOX']=box_status
+            # Preserve required depot record shape, including explicit unknown;
+            # an unavailable quantity must never be interpreted as empty stock.
+
         if cancel.is_set():return self.report('Collection cancelled')
         if self.scope is None or (self.scope.region,self.scope.account,self.scope.session)!=(m['region'],key,s['session']):
             self.scope=self.player.activate(m['region'],key,s['session']);self.last_coverage=None
@@ -276,7 +285,7 @@ class Connector:
         detail=['%s.%s: %s (%d)'%(section,field,err,count) for (section,field,err),count in sorted(diagnostics.items())]
         safe_detail=detail[:64]
         if len(detail)>64:safe_detail.append('Additional field errors omitted: '+str(len(detail)-64))
-        health={'sections':coverage,'issues':safe_detail}
+        health={'sections':coverage,'issues':safe_detail,'optional_inventory':optional}
         if 'sections' in data:
             records.append(('pending','connector_coverage',health,'unverified' if diagnostics or any(v!='ok' for v in coverage.values()) else 'verified'))
         changed=[]
@@ -290,8 +299,9 @@ class Connector:
             if 'sections' in data:
                 self.log.debug('Connector','SYNC_COVERAGE','; '.join(name+'='+status for name,status in coverage.items()))
             for line in safe_detail:self.log.debug('Connector','FIELD_UNAVAILABLE',line)
+            for name,status in optional.items():self.log.debug('Connector','OPTIONAL_INVENTORY',name+': '+status)
             self.last_coverage=health
         self.last=(*marker,s['revision']);self.last_digest=digest
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())
         state='Connected — partial data' if partial else ('Connected — synchronising' if 'sections' in data and 'pending' in coverage.values() else 'Connected — garage')
-        return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail)
+        return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail,optional_inventory=optional)

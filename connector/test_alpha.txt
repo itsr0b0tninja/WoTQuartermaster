@@ -5,9 +5,9 @@ m=imp.load_source('alpha_connector',os.path.join(os.path.dirname(__file__),'alph
 class X(object):pass
 p=X();p.databaseID=123
 assert len(m.account_key(p))==24
-items=X();items.stats=X();items.stats.vehiclesXPs={2:10};items.inventory=X()
+items=X();items.stats=X();items.stats.vehiclesXPs={2:10};items.stats.isSynced=lambda:True;items.inventory=X()
 items.inventory.getInvIDsIterator=lambda:[1]
-v=X();v.intCD=2;v.userName='Synthetic';v.level=3;v.nationID=0
+v=X();v.intCD=2;v.invID=1;v.xp=0;v.userName='Synthetic';v.level=3;v.nationID=0
 items.getVehicle=lambda i:v
 assert m.garage(items)[0]['combat_xp']==10
 root=tempfile.mkdtemp()
@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.1' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.2' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -36,8 +36,24 @@ assert 'research' in cycle.sample(items,'a')
 assert cycle.sample(items,'b').keys()==['account_extra']
 assert cycle.account=='b'
 items.stats.vehiclesXPs={}
+assert m.garage(items)[0]['combat_xp']==0
+assert not m.garage(items)[0]['field_errors']
+v.xp=23
+assert m.garage(items)[0]['combat_xp']==23
+v.xp=None
 assert m.garage(items)[0]['combat_xp'] is None
 assert 'combat_xp' in m.garage(items)[0]['field_errors']
+v.xp=0;v.invID=0
+assert m.garage(items)[0]['combat_xp'] is None
+v.invID=1;items.stats.isSynced=lambda:False
+assert m.garage(items)[0]['combat_xp'] is None
+items.stats.isSynced=lambda:True
+items.stats.vehiclesXPs=None
+assert m.garage(items)[0]['combat_xp'] is None
+items.stats.vehiclesXPs={2:-1}
+assert m.garage(items)[0]['combat_xp'] is None
+items.stats.vehiclesXPs={2:17}
+assert m.garage(items)[0]['combat_xp']==17
 items.inventory.isSynced=lambda:False
 assert m.sample_section(items,m.SECTIONS[0])['status']=='unavailable'
 items.inventory.isSynced=lambda:True
@@ -52,3 +68,32 @@ assert sample['data']['11']['skills'][0]['name']=='recon'
 assert sample['data']['11']['bonus_skills']['radioman'][0]['level']==100
 assert sample['errors']
 print('CONNECTOR_ACCOUNT_SECTIONS_OK')
+
+# Optional seasonal inventory versus actual failures. All required categories
+# use a synthetic valid empty map; test native category lookup separately.
+for mod in ('gui','gui.shared','gui.shared.gui_items','constants'):
+    sys.modules[mod]=types.ModuleType(mod)
+T=X()
+for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS CREW_SKINS CUSTOMIZATION DEMOUNT_KIT RECERTIFICATION_FORM MENTORING_LICENSE LOOT_BOX'.split():setattr(T,name,name)
+sys.modules['gui.shared.gui_items'].GUI_ITEM_TYPE=T
+custom=X();custom.ITEMS='items';sys.modules['constants'].CustomizationInvData=custom
+items.inventory.getCacheValue=lambda typ:{'items':{}}
+original=m.inventory_stock
+try:
+    m.inventory_stock=lambda items,name:None if name=='LOOT_BOX' else {}
+    r=m.sample_section(items,m.SECTIONS[4])
+    assert r['status']=='ok' and r['data']['LOOT_BOX'] is None and r['data']['LOOT_BOX_status']=='unavailable'
+    m.inventory_stock=lambda items,name:{91:2} if name=='LOOT_BOX' else {}
+    r=m.sample_section(items,m.SECTIONS[4])
+    assert r['status']=='ok' and r['data']['LOOT_BOX']=={'91':2} and r['data']['LOOT_BOX_status']=='ok'
+    m.inventory_stock=lambda items,name:None if name=='SHELL' else {}
+    r=m.sample_section(items,m.SECTIONS[4])
+    assert r['status']=='partial' and 'SHELL' in r['errors']
+    def failed(items,name):
+        if name=='LOOT_BOX':raise RuntimeError('synthetic')
+        return {}
+    m.inventory_stock=failed
+    r=m.sample_section(items,m.SECTIONS[4])
+    assert r['status']=='partial' and r['data']['LOOT_BOX_status']=='error'
+finally:m.inventory_stock=original
+print('CONNECTOR_HOTFIX_OK')

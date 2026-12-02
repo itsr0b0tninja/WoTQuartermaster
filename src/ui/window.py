@@ -290,6 +290,8 @@ class Window(QMainWindow,UpdatePage):
         if coverage:summary+='\n'+'\n'.join(name.replace('_',' ').title()+': '+status for name,status in coverage.items())
         issues=s.get('issues',[])
         if issues:summary+='\n\nMissing fields (see Debug log for details):\n'+'\n'.join(issues[:6])
+        optional=s.get('optional_inventory',{})
+        if 'LOOT_BOX' in optional:summary+='\nOptional loot-box inventory: '+optional['LOOT_BOX']
         self.connector_coverage.setText(summary)
         self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
         balances=s.get('balances',{})

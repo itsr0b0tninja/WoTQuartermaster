@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.1'
+VERSION = '0.1.2'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -95,9 +95,20 @@ def boolean(value):
         raise ValueError('Expected boolean')
     return value
 
-def vehicle_xp(stats,cd):
-    # Do not turn an absent cache entry into confirmed zero XP.
-    return number(stats.vehiclesXPs[cd])
+def vehicle_xp(stats,veh):
+    # Native Vehicle.xp is initialised to zero and updated from the sparse
+    # XP map by the client. Use it only for owned vehicles on synced stats.
+    if not stats.isSynced():raise Unavailable('Stats not synced')
+    cd=number(veh.intCD)
+    xps=stats.vehiclesXPs
+    if not isinstance(xps,dict):raise Unavailable('Vehicle XP map unavailable')
+    if cd in xps:
+        xp=number(xps[cd])
+    else:
+        if number(veh.invID)<=0:raise Unavailable('Vehicle not owned')
+        xp=number(veh.xp)
+    if xp<0:raise ValueError('Negative vehicle XP')
+    return xp
 
 def collect(cache, current):
     stats = cache.items.stats
@@ -116,7 +127,7 @@ def collect(cache, current):
                     'name': field(veh, 'userName', name_text, errors, 'tank_name'),
                     'tier': field(veh, 'level', number, errors, 'tank_tier')}
             try:
-                tank['combat_xp'] = vehicle_xp(stats,tank['tank_id'])
+                tank['combat_xp'] = vehicle_xp(stats,veh)
             except Exception as exc:
                 errors['combat_xp'] = type(exc).__name__
                 tank['combat_xp'] = None
@@ -176,7 +187,7 @@ def garage(items):
         row={'inventory_id':number(inv_id),'tank_id':number(veh.intCD)}
         for key,attr,convert in [('name','userName',name_text),('tier','level',number),('nation_id','nationID',number)]:
             row[key]=field(veh,attr,convert,errors,key)
-        row['combat_xp']=field(items.stats,'vehiclesXPs',lambda x:vehicle_xp(items.stats,veh.intCD),errors,'combat_xp')
+        row['combat_xp']=field(items.stats,'vehiclesXPs',lambda x:vehicle_xp(items.stats,veh),errors,'combat_xp')
         row['field_errors']=errors
         rows.append(row)
     return rows
@@ -273,7 +284,7 @@ def garage_rows(items, p):
         def one():
             veh = items.getVehicle(inv_id)
             row = p.attrs(veh, 'intCD invID userName name level nationID type isElite isPremium isRented isPurchased isUnlocked isLocked', path)
-            row['combat_xp'] = p.get(path+'.combat_xp', lambda: vehicle_xp(items.stats,veh.intCD))
+            row['combat_xp'] = p.get(path+'.combat_xp', lambda: vehicle_xp(items.stats,veh))
             row['modules'] = {a:p.get(path+'.'+a, lambda a=a:item_row(getattr(veh,a),p,path+'.'+a)) for a in ('gun','turret','engine','chassis','radio','fuelTank')}
             for a in ('optDevices','shells','consumables','battleBoosters'):
                 row[a] = p.get(path+'.'+a, lambda a=a:installed(veh,a,p,path+'.'+a))
@@ -348,7 +359,7 @@ def depot(items,p):
     from gui.shared.gui_items import GUI_ITEM_TYPE as T
     from constants import CustomizationInvData
     out = {}
-    for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS CREW_SKINS CUSTOMIZATION DEMOUNT_KIT RECERTIFICATION_FORM MENTORING_LICENSE LOOT_BOX'.split():
+    for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS CREW_SKINS CUSTOMIZATION DEMOUNT_KIT RECERTIFICATION_FORM MENTORING_LICENSE'.split():
         def one():
             typ = getattr(T,name)
             if name == 'CUSTOMIZATION':
@@ -361,6 +372,16 @@ def depot(items,p):
                 raise Unavailable('Inventory category absent from synced cache')
             return raw
         out[name] = p.get(name,one)
+    # Seasonal stock can be absent from an otherwise synced inventory.
+    # A missing category is not proof of zero boxes; actual errors remain errors.
+    def boxes():
+        if getattr(T,'LOOT_BOX',None) is None:return None
+        raw=inventory_stock(items,'LOOT_BOX')
+        if raw is not None and not isinstance(raw,dict):raise ValueError('Invalid loot box stock')
+        return raw
+    raw=p.get('LOOT_BOX',boxes)
+    out['LOOT_BOX']=raw
+    out['LOOT_BOX_status']='error' if 'LOOT_BOX' in p.errors else ('unavailable' if raw is None else 'ok')
     return out
 
 
@@ -433,7 +454,7 @@ def progression(items,p):
                     return d
                 row['target'] = p.get(path+'.target.%s'%cd,detail)
                 rows.append(row)
-            return {'vehicle_id':veh.intCD,'combat_xp':p.get(path+'.combat_xp',lambda:vehicle_xp(items.stats,veh.intCD)),'edges':rows}
+            return {'vehicle_id':veh.intCD,'combat_xp':p.get(path+'.combat_xp',lambda:vehicle_xp(items.stats,veh)),'edges':rows}
         out['owned_vehicle_paths'][inv] = p.get('inventory.%s'%inv,one)
     return out
 
