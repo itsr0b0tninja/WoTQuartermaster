@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.0",
+      "version": "A-v0.2.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.0",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.0/WoTQuartermaster.exe",
-      "size": 51937387,
-      "sha256": "a6381393e7f60117f8cf0c1646e309e19d6caca05f53a7edd7bb07f6c8868c1d",
-      "min_core": "A-v0.1.5",
-      "max_core": "A-v0.2.0",
+      "release": "A-v0.2.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.1/WoTQuartermaster.exe",
+      "size": 51950630,
+      "sha256": "eac92fd78ecda3885bf37dd519fd384ba5ac4979852c99d2dd3df4e138eeda74",
+      "min_core": "A-v0.2.0",
+      "max_core": "A-v0.2.1",
       "player_schema": 1,
-      "notes": "Read-only Connector and basic account/garage synchronisation."
+      "notes": "Expanded account-only synchronisation, quality and field diagnostics."
     }
   }
 }
