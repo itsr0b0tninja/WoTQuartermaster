@@ -19,6 +19,7 @@ from .foundation import VERSION, FOLDERS, Settings, atomic_text
 from .database import SCHEMA, PlayerDB
 from .qmpack import Catalogue
 from .modules import ModuleStore
+from .diagnostics import clean
 
 INTERVAL=86400
 KEEP=3
@@ -119,13 +120,52 @@ def copy_stream(inp,out,cancel=None,limit=MAX_TOTAL):
         if out is not None:out.write(data)
     return {'size':size,'sha256':h.hexdigest()}
 
+def retry_replace(src,dst):
+    for attempt in range(6):
+        try:os.replace(src,dst);return
+        except PermissionError:
+            if attempt==5:raise
+            time.sleep(.05*2**attempt)
+
+def startup_record(folder,event,message):
+    """Separate from logs that may themselves be restored."""
+    try:
+        with inside(folder,'restore-startup.log').open('a',encoding='utf-8') as out:
+            out.write(json.dumps(dict(time=datetime.now(timezone.utc).isoformat(),version=VERSION,event=event,message=clean(message)))+'\n')
+            out.flush();os.fsync(out.fileno())
+    except (OSError,ValueError):pass
+
+def terminal_status(pending):
+    p=inside(pending,'terminal.json')
+    if not p.exists():return None
+    try:
+        if p.stat().st_size>4096:return None
+        s=json.loads(p.read_text(encoding='utf-8')).get('status')
+        return s if s in ('restored','rolled-back','abandoned','cancelled') else None
+    except (OSError,ValueError,AttributeError):return None
+
+def retire_pending(pending,status):
+    """Never recursively delete the active transaction pathname."""
+    folder=pending.parent
+    if not pending.exists():return True
+    try:atomic_text(inside(pending,'terminal.json'),json.dumps({'status':status}))
+    except (OSError,ValueError) as e:startup_record(folder,'RESTORE_MARKER_FAILED',str(e))
+    dest=inside(folder,'.restore_'+status.replace('-','_')+'_'+uuid4().hex)
+    try:retry_replace(pending,dest)
+    except (OSError,ValueError) as e:
+        startup_record(folder,'RESTORE_RETIRE_DEFERRED',str(e));return False
+    if status=='restored':
+        try:shutil.rmtree(dest)
+        except OSError as e:startup_record(folder,'RESTORE_CLEANUP_DEFERRED',str(e))
+    return True
+
 def atomic_copy(src,dst,cancel=None):
     dst.parent.mkdir(parents=True,exist_ok=True)
     fd,tmp=tempfile.mkstemp(prefix='.backup-',dir=dst.parent)
     try:
         with os.fdopen(fd,'wb') as out,src.open('rb') as inp:
             copy_stream(inp,out,cancel);out.flush();os.fsync(out.fileno())
-        os.replace(tmp,dst)
+        retry_replace(tmp,dst)
     finally:Path(tmp).unlink(missing_ok=True)
 
 def validate_snapshot(root,kind,cancel=None):
@@ -153,7 +193,7 @@ def inspect_archive(path,cancel=None,extract=None,compatible=False):
         if MANIFEST not in names or z.getinfo(MANIFEST).file_size>MAX_MANIFEST:raise ValueError('Missing or excessive backup manifest')
         m=json.loads(z.read(MANIFEST))
         if not isinstance(m,dict) or set(m)!={'format','schema','kind','created','core','player_schema','files'} or m['format']!=FORMAT or type(m['schema']) is not int or m['schema']!=1 or m['kind'] not in KINDS or not isinstance(m['files'],dict) or type(m['created']) not in (int,float) or not 0<m['created']<=time.time()+300 or type(m['player_schema']) is not int or not isinstance(m['core'],str):raise ValueError('Invalid backup manifest')
-        if compatible and (m['kind']=='recovery' or m['core']!=VERSION or m['player_schema']!=SCHEMA):raise ValueError('Backup requires a compatible application; recovery archives are retained for manual salvage')
+        if compatible and (m['kind']=='recovery' or m['core'] not in (VERSION,'A-v0.1.3') or m['player_schema']!=SCHEMA):raise ValueError('Backup requires a compatible application; recovery archives are retained for manual salvage')
         if set(names)!={MANIFEST,*m['files']} or not all(permitted(n,m['kind']) for n in m['files']):raise ValueError('Unexpected backup content')
         for i in infos:
             cancelled(cancel)
@@ -267,72 +307,126 @@ class Backups:
             finally:tmp.unlink(missing_ok=True)
     def stage_restore(self,path,cancel=None):
         with self.lock:
-            if self.pending.exists() or unsafe(self.pending):raise ValueError('A restore is already pending')
+            if self.pending.exists() or unsafe(self.pending):raise ValueError('A restore is already pending or cleanup is deferred')
             p=self.local(path)
-            with tempfile.TemporaryDirectory(prefix='.backup-',dir=self.folder) as d:
-                stage=Path(d); archive=stage/'restore.zip';atomic_copy(p,archive,cancel)
+            stage=Path(tempfile.mkdtemp(prefix='.backup-',dir=self.folder))
+            try:
+                ready=stage/'ready';ready.mkdir();archive=ready/'restore.zip';atomic_copy(p,archive,cancel)
                 extracted=stage/'validate';extracted.mkdir()
-                inspect_archive(archive,cancel,extracted,compatible=True)
-                shutil.rmtree(extracted);cancelled(cancel)
-                # Create a self-contained pending directory atomically.
-                ready=stage/'ready';ready.mkdir();os.replace(archive,ready/'restore.zip');os.replace(ready,self.pending)
-            self.log.normal('Backup','RESTORE_STAGED','Restore staged for next launch')
+                inspect_archive(archive,cancel,extracted,compatible=True);cancelled(cancel)
+                retry_replace(ready,self.pending)
+                self.log.normal('Backup','RESTORE_STAGED','Restore staged for next launch')
+            finally:
+                try:shutil.rmtree(stage)
+                except OSError as e:self.log.error('Backup','RESTORE_STAGE_CLEANUP_DEFERRED','Temporary files retained',exception=e)
+    def cancel_restore(self):
+        with self.lock:
+            if not self.pending.exists():return
+            if inside(self.pending,'journal.json').exists():raise ValueError('Recovery journal exists; restart to recover safely')
+            status=terminal_status(self.pending)
+            if not retire_pending(self.pending,status or 'cancelled'):raise ValueError('Restore directory locked; close other programs and retry')
+            self.log.normal('Backup','RESTORE_CANCELLED','Pending restore retired; originals preserved')
     def delete(self,path):
         with self.lock:
             p=self.local(path)
             if self.pending.exists():raise ValueError('Restore pending; deletion deferred')
             p.unlink();self.log.normal('Backup','BACKUP_DELETED','Selected backup removed')
 
-def apply_pending(root):
-    """Called under installation lock, BEFORE database, settings, log, or modules open."""
+def apply_pending(root,progress=None):
+    """Before settings, DB, logs or modules open. Fail closed if rollback is uncertain."""
     root=Path(root).resolve();folder=inside(root,'backups');pending=inside(folder,'.restore')
     if not pending.exists():return None
-    if not pending.is_dir():raise ValueError('Invalid restore directory')
-    journal=inside(pending,'journal.json');old=inside(pending,'old');new=inside(pending,'new')
+    def report(event,message):
+        startup_record(folder,event,message)
+        if progress:progress(message)
+    report('RESTORE_BEGIN','Checking pending restoration…')
+    if not pending.is_dir():raise ValueError('Invalid restore directory; files preserved')
+    journal=inside(pending,'journal.json');committed=inside(pending,'committed')
+    old=inside(pending,'old');new=inside(pending,'new')
     def rollback(plan):
-        if set(plan)!={'targets','originals'} or not isinstance(plan['targets'],list) or not isinstance(plan['originals'],list):raise ValueError('Invalid recovery plan')
+        if set(plan) not in ({'targets','originals'},{'targets','originals','checksums'}) or not isinstance(plan['targets'],list) or not isinstance(plan['originals'],list):raise ValueError('Invalid recovery plan')
         check_names(plan['targets']);check_names(plan['originals'])
         originals=set(plan['originals'])
         if not originals<=set(plan['targets']) or not all(permitted(n,'recovery') for n in plan['targets']):raise ValueError('Unsafe recovery plan')
+        checks=plan.get('checksums')
+        if checks is not None and (not isinstance(checks,dict) or set(checks)!=originals):raise ValueError('Invalid recovery checksums')
+        for n in originals:
+            p=inside(old,n)
+            if not p.is_file():raise ValueError('Recovery original missing; files retained')
+            if checks is not None:
+                with p.open('rb') as inp:
+                    if copy_stream(inp,None)!=checks[n]:raise ValueError('Recovery checksum mismatch')
+        report('RESTORE_ROLLBACK','Recovering original files…')
         for n in plan['targets']:
             dest=inside(root,n)
             if n in originals:atomic_copy(inside(old,n),dest)
             else:dest.unlink(missing_ok=True)
+        committed.unlink(missing_ok=True)
+        atomic_text(inside(pending,'terminal.json'),json.dumps({'status':'rolled-back'}))
+        journal.unlink()
+    def finish(status):
+        report('RESTORE_'+status.replace('-','_').upper(),{
+            'restored':'Restoration completed and verified.',
+            'rolled-back':'Restoration failed; original files recovered.',
+            'abandoned':'Restoration could not start; live data was not changed.',
+            'cancelled':'Restoration cancelled; live data was not changed.'
+        }[status])
+        if not retire_pending(pending,status):
+            report('RESTORE_CLEANUP_DEFERRED','Cleanup deferred; recovery files preserved.')
+        return status
     if journal.exists():
-        rollback(json.loads(journal.read_text(encoding='utf-8')))
-        # Journal remains until all original files are restored.
-        journal.unlink();shutil.rmtree(pending);return 'rolled-back'
-    if (pending/'committed').exists():
-        shutil.rmtree(pending);return 'restored'
-    # Any interruption before journal publication has not mutated live files.
-    for p in (new,old):
-        if p.exists():shutil.rmtree(p)
-        p.mkdir()
-    m=inspect_archive(inside(pending,'restore.zip'),extract=new,compatible=True)
-    scope='full' if m['kind']=='full' else 'manual'
-    # Full restore can contain independently approved third-party code: require
-    # an explicit fresh policy decision rather than auto-executing restored code.
-    if scope=='full':Settings(new).update(third_party_modules='no',safe_modules='yes')
-    current=set(collect(root,scope));targets=current|set(m['files'])|set(SIDECARS)
-    originals=[]
-    for n in sorted(targets):
-        p=inside(root,n)
-        if p.exists():
-            if not p.is_file():raise ValueError('Restore destination is not a regular file')
-            atomic_copy(p,inside(old,n));originals.append(n)
-    recovery=inside(folder,'recovery');recovery.mkdir(exist_ok=True)
-    write_archive(recovery/filename('recovery'),old,originals,'recovery')
-    plan={'targets':sorted(targets),'originals':originals}
-    atomic_text(journal,json.dumps(plan,sort_keys=True))
+        try:rollback(json.loads(journal.read_text(encoding='utf-8')))
+        except Exception as e:
+            report('RESTORE_RECOVERY_BLOCKED',f'{type(e).__name__}: {e}')
+            raise ValueError('Recovery could not finish safely. Do not delete recovery files. See backups/restore-startup.log.') from e
+        return finish('rolled-back')
+    status=terminal_status(pending)
+    if status:return finish(status)
+    if committed.exists():return finish('restored')
     try:
+        archive=inside(pending,'restore.zip')
+        if not archive.is_file():raise ValueError('Staged backup archive missing or inaccessible')
+        # A journal has not yet been published: no live files were replaced.
+        for p in (new,old):
+            if p.exists():retry_replace(p,inside(pending,p.name+'-previous-'+uuid4().hex))
+            p.mkdir()
+        report('RESTORE_VALIDATE','Verifying and extracting staged backup…')
+        m=inspect_archive(archive,extract=new,compatible=True)
+        scope='full' if m['kind']=='full' else 'manual'
+        if scope=='full':Settings(new).update(third_party_modules='no',safe_modules='yes')
+        report('RESTORE_SNAPSHOT','Saving current installation for recovery…')
+        targets=set(collect(root,scope))|set(m['files'])|set(SIDECARS)
+        originals=[];checksums={}
+        for n in sorted(targets):
+            p=inside(root,n)
+            if p.exists():
+                if not p.is_file():raise ValueError('Restore destination is not a regular file')
+                saved=inside(old,n);atomic_copy(p,saved);originals.append(n)
+                with saved.open('rb') as inp:checksums[n]=copy_stream(inp,None)
+        recovery=inside(folder,'recovery');recovery.mkdir(exist_ok=True)
+        verified=write_archive(recovery/filename('recovery'),old,originals,'recovery')
+        if verified['files']!=checksums:raise ValueError('Recovery archive checksum mismatch')
+        plan={'targets':sorted(targets),'originals':originals,'checksums':checksums}
+        atomic_text(journal,json.dumps(plan,sort_keys=True))
+    except Exception as e:
+        report('RESTORE_PREFLIGHT_FAILED',f'{type(e).__name__}: {e}')
+        if journal.exists():raise ValueError('Recovery journal present; restart for safe recovery') from e
+        return finish('abandoned')
+    try:
+        report('RESTORE_APPLY','Restoring files; do not close Quartermaster…')
         for n in plan['targets']:
             dest=inside(root,n)
             if n in m['files']:atomic_copy(inside(new,n),dest)
             else:dest.unlink(missing_ok=True)
+        report('RESTORE_VERIFY','Verifying restored database and settings…')
         validate_snapshot(root,scope)
-        # Commit marker and journal removal are ordered: if interrupted with both,
-        # rollback is still safe; after journal removal the restore is committed.
-        atomic_text(pending/'committed','1\n');journal.unlink()
-    except Exception:
-        rollback(plan);journal.unlink();shutil.rmtree(pending);return 'rolled-back'
-    shutil.rmtree(pending);return 'restored'
+        atomic_text(committed,'1\n');journal.unlink()
+    except Exception as e:
+        report('RESTORE_APPLY_FAILED',f'{type(e).__name__}: {e}')
+        try:rollback(plan)
+        except Exception as err:
+            report('RESTORE_RECOVERY_BLOCKED',f'{type(err).__name__}: {err}')
+            raise ValueError('Recovery could not finish safely. Do not delete recovery files. See backups/restore-startup.log.') from err
+        return finish('rolled-back')
+    # Post-commit cleanup failures must never roll back or prevent startup.
+    return finish('restored')

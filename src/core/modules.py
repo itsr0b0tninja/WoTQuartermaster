@@ -13,7 +13,7 @@ import re
 import threading
 import types
 
-from .foundation import VERSION, atomic_text
+from .foundation import VERSION, MODULE_CORE_VERSION, atomic_text
 from .diagnostics import clean
 
 API = 1
@@ -89,7 +89,7 @@ class Package:
         if not valid_id(mid) or not isinstance(name,str) or not 1 <= len(name) <= 80 or not name.isprintable():
             raise ValueError('Invalid module identity')
         version(data['version']); lo=version(data['min_core']); hi=version(data['max_core'])
-        if not lo <= version(VERSION.removeprefix('A-v')) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
+        if not lo <= version(MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
             raise ValueError('Incompatible core version')
         deps=data['dependencies']
         if not isinstance(deps,dict) or len(deps)>MAX_MODULES or any(not valid_id(k) for k in deps):

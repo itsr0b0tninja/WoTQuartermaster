@@ -7,12 +7,12 @@ from .core.diagnostics import Diagnostics
 from .core.health import Health
 from .core.modules import ModuleStore,Runtime
 from .core.database import DataServices
-from .core.backups import apply_pending
+from .core.backups import apply_pending,startup_record
 
 
 def main(argv=None):
-    from PySide6.QtWidgets import QApplication,QMessageBox
-    from PySide6.QtCore import QLockFile,QTimer
+    from PySide6.QtWidgets import QApplication,QMessageBox,QProgressDialog
+    from PySide6.QtCore import QLockFile,QTimer,Qt
     from .ui.window import Window
     parser=argparse.ArgumentParser(); parser.add_argument('--root',type=Path,default=default_root()); parser.add_argument('--smoke-test',action='store_true',help='Launch and close for isolated build verification'); parser.add_argument('--safe-modules',action='store_true',help='Start with external modules disabled'); args=parser.parse_args(argv)
     if args.smoke_test and (args.root.exists() or '--root' not in (argv if argv is not None else sys.argv[1:])):return 2
@@ -23,12 +23,28 @@ def main(argv=None):
     if not lock.tryLock(0): QMessageBox.information(None,'WoTQuartermaster','This installation is already running or cannot be locked.'); return 2
     log=tasks=runtime=None; marker=root/'.running'; clean=False; result=1
     try:
-        paths=Paths(root).prepare(); restored=apply_pending(root); settings=Settings(root); log=Diagnostics(root/'logs',settings.values['log_mode']); tasks=Tasks(log); events=Events(log); health=Health(log,tasks)
-        if restored:log.record('Normal' if restored=='restored' else 'Error','Recovery','RESTORE_COMPLETE' if restored=='restored' else 'RESTORE_ROLLED_BACK','Pending restore '+restored)
+        paths=Paths(root).prepare(); recovery_messages=[];progress=None
+        if (root/'backups'/'.restore').exists():
+            progress=QProgressDialog('Checking pending restoration…','',0,0)
+            progress.setWindowTitle('Quartermaster — restoring backup');progress.setCancelButton(None)
+            progress.setWindowModality(Qt.WindowModality.ApplicationModal);progress.setMinimumDuration(0)
+            progress.setWindowFlag(Qt.WindowType.WindowCloseButtonHint,False);progress.show();app.processEvents()
+        def recovery_progress(message):
+            recovery_messages.append(message)
+            if progress:
+                progress.setLabelText(message);progress.repaint();app.processEvents()
+        try:restored=apply_pending(root,recovery_progress)
+        except Exception as exc:
+            startup_record(root/'backups','RESTORE_STARTUP_FAILED',str(exc));raise
+        finally:
+            if progress:progress.close()
+        settings=Settings(root); log=Diagnostics(root/'logs',settings.values['log_mode']); tasks=Tasks(log); events=Events(log); health=Health(log,tasks)
+        for message in recovery_messages:log.debug('Recovery','RESTORE_PROGRESS',message)
+        if restored:log.record('Normal' if restored=='restored' else 'Error','Recovery','RESTORE_'+restored.replace('-','_').upper(),'Pending restore '+restored)
         unclean=marker.exists()
         if unclean:log.error('Recovery','UNCLEAN_SHUTDOWN','Previous session did not finish cleanly')
         atomic_text(marker,log.session+'\n'); log.normal('Core','STARTUP','Application startup',force=True)
-        runtime=Runtime(ModuleStore(root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=unclean or args.safe_modules or settings.flag('safe_modules'))
+        runtime=Runtime(ModuleStore(root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=unclean or restored in ('abandoned','rolled-back') or args.safe_modules or settings.flag('safe_modules'))
         runtime.data=DataServices(root,log)
         runtime.load()
         def unhandled(typ,exc,tb):
@@ -36,6 +52,7 @@ def main(argv=None):
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
             window=Window(paths,settings,log,tasks,events,health,runtime); window.show_restored()
+            if restored and not args.smoke_test:QTimer.singleShot(0,lambda:window.notify_restore_result(restored))
             if args.smoke_test:
                 def smoke():
                     if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:

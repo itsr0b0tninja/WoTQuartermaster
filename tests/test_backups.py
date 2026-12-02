@@ -73,3 +73,78 @@ class BackupTests(unittest.TestCase):
         self.assertEqual(apply_pending(self.root),'rolled-back')
         self.assertEqual(Settings(self.root).values['game_path'],'retain')
         self.assertEqual(PlayerDB(self.root).status()['status'],'Ready')
+
+    def test_missing_staged_archive_is_quarantined(self):
+        p=self.backups.create('manual');self.backups.stage_restore(p)
+        pending=self.backups.pending;(pending/'restore.zip').unlink()
+        (pending/'old').mkdir();(pending/'new').mkdir()
+        Settings(self.root).update(game_path='retain')
+        self.assertEqual(apply_pending(self.root),'abandoned')
+        self.assertFalse(pending.exists());self.assertTrue(p.exists())
+        self.assertTrue(list(self.backups.folder.glob('.restore_abandoned_*')))
+        self.assertEqual(Settings(self.root).values['game_path'],'retain')
+        self.assertIsNone(apply_pending(self.root))
+        self.assertIn('RESTORE_PREFLIGHT_FAILED',(self.backups.folder/'restore-startup.log').read_text())
+    def test_preflight_access_denied(self):
+        p=self.backups.create('manual');self.backups.stage_restore(p)
+        Settings(self.root).update(game_path='retain')
+        with patch('src.core.backups.inspect_archive',side_effect=PermissionError(5,'Access is denied')):
+            self.assertEqual(apply_pending(self.root),'abandoned')
+        self.assertEqual(Settings(self.root).values['game_path'],'retain')
+        self.assertFalse(self.backups.pending.exists());self.assertTrue(p.exists())
+    def test_committed_cleanup_denied_no_repeat_restore(self):
+        p=self.backups.create('manual');self.backups.stage_restore(p)
+        Settings(self.root).update(game_path='changed')
+        import src.core.backups as mod
+        real=mod.retry_replace
+        def locked(src,dst):
+            if Path(src)==self.backups.pending:raise PermissionError(5,'Access is denied')
+            return real(src,dst)
+        with patch.object(mod,'retry_replace',side_effect=locked):
+            self.assertEqual(apply_pending(self.root),'restored')
+            self.assertTrue(self.backups.pending.exists())
+            self.assertFalse((self.backups.pending/'journal.json').exists())
+            self.assertEqual(Settings(self.root).values['game_path'],'')
+            Settings(self.root).update(game_path='after-restore')
+            self.assertEqual(apply_pending(self.root),'restored')
+            self.assertEqual(Settings(self.root).values['game_path'],'after-restore')
+        self.assertEqual(apply_pending(self.root),'restored')
+        self.assertIsNone(apply_pending(self.root))
+        self.assertEqual(len(list((self.root/'backups'/'recovery').glob('*.zip'))),1)
+    def test_cleanup_after_retirement_nonfatal(self):
+        p=self.backups.create('manual');self.backups.stage_restore(p)
+        with patch('src.core.backups.shutil.rmtree',side_effect=PermissionError(5,'Access is denied')):
+            self.assertEqual(apply_pending(self.root),'restored')
+        self.assertFalse(self.backups.pending.exists())
+        self.assertTrue(list(self.backups.folder.glob('.restore_restored_*')))
+        self.assertIsNone(apply_pending(self.root))
+    def test_legacy_full_archive_with_catalogue(self):
+        from src.core.qmpack import Catalogue
+        from test_database import fixture
+        pack=self.root/'fixture.qmpack';fixture(pack);cat=Catalogue(self.root);cat.install(pack)
+        p=self.backups.create('full');old=p.with_name('legacy.zip')
+        with zipfile.ZipFile(p) as src,zipfile.ZipFile(old,'w',compression=zipfile.ZIP_DEFLATED) as dst:
+            for n in src.namelist():
+                data=src.read(n)
+                if n=='manifest.json':
+                    m=json.loads(data);m['core']='A-v0.1.3';data=json.dumps(m).encode()
+                dst.writestr(n,data)
+        self.backups.stage_restore(old);self.assertEqual(apply_pending(self.root),'restored')
+        reopened=Catalogue(self.root);self.assertEqual(reopened.load()['revision'],'test');self.assertEqual(reopened.sha,cat.sha)
+    def test_cancel_staged_restore(self):
+        p=self.backups.create('manual');self.backups.stage_restore(p)
+        self.backups.cancel_restore();self.assertFalse(self.backups.pending.exists());self.assertTrue(p.exists())
+        self.assertTrue(list(self.backups.folder.glob('.restore_cancelled_*')))
+        self.assertIsNone(apply_pending(self.root))
+    def test_missing_rollback_original_preserves_journal(self):
+        p=self.backups.create('manual');self.backups.stage_restore(p)
+        import src.core.backups as mod
+        real=mod.atomic_copy
+        def interrupt(src,dst,cancel=None):
+            if dst==self.root/'settings.ini':raise KeyboardInterrupt()
+            return real(src,dst,cancel)
+        with patch.object(mod,'atomic_copy',side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):apply_pending(self.root)
+        (self.backups.pending/'old'/'settings.ini').write_text('corrupt')
+        with self.assertRaises(ValueError):apply_pending(self.root)
+        self.assertTrue((self.backups.pending/'journal.json').exists())

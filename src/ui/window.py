@@ -28,7 +28,7 @@ class Window(QMainWindow):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.module_widgets={}; self.module_rows=None
-        self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False
+        self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
         # overrides SW_SHOWMAXIMIZED with SW_SHOWNOACTIVATE in Qt's show_sys().
@@ -270,6 +270,10 @@ class Window(QMainWindow):
         for title,fn in [('Details',self.backup_selection),('Verify',self.backup_verify),('Restore',self.backup_restore),('Delete',self.backup_delete)]:
             b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.backup_selected_buttons.append(b)
         b=QPushButton('Open Folder');b.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.backups.folder))));row.addWidget(b);l.addLayout(row)
+        self.restore_controls=QWidget();rr=QHBoxLayout(self.restore_controls);rr.setContentsMargins(0,0,0,0)
+        rr.addWidget(label('Restore pending — close and reopen to apply.','muted'))
+        b=QPushButton('Close Quartermaster');b.clicked.connect(self.close);rr.addWidget(b)
+        self.cancel_restore_button=QPushButton('Cancel pending restore');self.cancel_restore_button.clicked.connect(self.cancel_pending_restore);rr.addWidget(self.cancel_restore_button);l.addWidget(self.restore_controls);self.restore_controls.hide()
     def backup_selected(self):
         item=self.backup_list.currentItem()
         return next((r for r in self.backup_rows if item and r['path']==item.data(Qt.ItemDataRole.UserRole)),None)
@@ -325,7 +329,30 @@ class Window(QMainWindow):
         if QMessageBox.question(self,'Stage restore','Restore '+scope+' from this archive on next launch?\nProgress recorded after the backup may be lost. A separate recovery archive will be kept. Full restore starts with external modules disabled. Close and reopen after staging completes.')!=QMessageBox.StandardButton.Yes:return
         def work(cancel):
             self.backups.stage_restore(r['path'],cancel);return self.backups.inventory(cancel)
+        self.restore_prompt_shown=False
         self.backup_start('Stage restore',work)
+    def cancel_pending_restore(self):
+        if self.backup_job is not None:return
+        if QMessageBox.question(self,'Cancel pending restore','Cancel this staged restoration? Existing data will not be changed.')!=QMessageBox.StandardButton.Yes:return
+        def work(cancel):
+            self.backups.cancel_restore();return self.backups.inventory(cancel)
+        self.backup_start('Cancel pending restore',work)
+    def show_restart_prompt(self):
+        if not self.backups.pending.exists() or not self.isVisible():return
+        box=QMessageBox(self);box.setIcon(QMessageBox.Icon.Information);box.setWindowTitle('Restart required to restore backup')
+        box.setText('Backup verified. Restoration is ready, but has NOT been applied.')
+        box.setInformativeText('Close Quartermaster and open it again to restore the backup. Keep all application and backup files in place.')
+        close=box.addButton('Close Quartermaster now',QMessageBox.ButtonRole.AcceptRole)
+        later=box.addButton('Restart later',QMessageBox.ButtonRole.RejectRole);box.setDefaultButton(close);box.setEscapeButton(later);box.exec()
+        if box.clickedButton()==close:self.close()
+    def notify_restore_result(self,status):
+        self.navigate('Data Manager');self.data_tabs.setCurrentIndex(1)
+        if status=='restored':
+            self.backup_message.setText('Restoration completed and verified. A recovery archive was retained.')
+            QMessageBox.information(self,'Restoration complete','Your backup was restored and verified. A pre-restore recovery archive has been retained.')
+        else:
+            msg='Restoration was not completed. Original files were recovered or were not changed. Recovery files are retained. See backups/restore-startup.log.'
+            self.backup_message.setText(msg);QMessageBox.warning(self,'Restoration not completed',msg)
     def refresh_backups(self):
         if self.backup_job is not None and self.backup_job.done():
             try:
@@ -342,10 +369,13 @@ class Window(QMainWindow):
                 self.backup_retry=time.monotonic()+60
                 # A failed first attempt must not hang startup or smoke tests.
                 self.backup_scanned=True
-            self.backup_job=None;self.backup_next_scan=time.monotonic()+60
+            completed=self.backup_action;self.backup_job=None;self.backup_next_scan=time.monotonic()+60
+            if completed=='Stage restore' and self.backups.pending.exists() and not self.restore_prompt_shown:
+                self.restore_prompt_shown=True;QTimer.singleShot(0,self.show_restart_prompt)
         if self.backup_job is None and not self.backups.pending.exists() and time.monotonic()>=self.backup_retry and self.db_job is None and (not self.backup_scanned or (time.monotonic()>=self.backup_next_scan and self.backups.due(self.backup_rows))):
             self.backup_start('Automatic backup',self.backups.maintain)
         r=self.backup_selected();busy=self.backup_job is not None;pending=self.backups.pending.exists()
+        self.restore_controls.setVisible(pending);self.cancel_restore_button.setEnabled(not busy)
         for b in self.backup_buttons:b.setEnabled(not busy and not pending)
         for i,b in enumerate(self.backup_selected_buttons):b.setEnabled(not busy and r is not None and not pending and (i!=2 or (r['status']=='Verified' and r['kind']!='recovery')))
         auto=sum(r['status']=='Verified' and r['group']=='automatic' for r in self.backup_rows)
@@ -491,6 +521,8 @@ class Window(QMainWindow):
         QTimer.singleShot(0,self,lambda:self.log_window_state('WINDOW_STATE_RESTORED',maximized))
         QTimer.singleShot(500,self,lambda:self.log_window_state('WINDOW_STATE_SETTLED',maximized) if self.isVisible() else None)
     def closeEvent(self,event):
+        if self.backup_job is not None and self.backup_action=='Stage restore' and not self.backup_job.done():
+            QMessageBox.information(self,'Verification in progress','Wait for restore verification to finish before closing.');event.ignore();return
         try:
             if self.settings.flag('remember_window'):
                 maximized=bool(self.windowState() & Qt.WindowState.WindowMaximized)
