@@ -17,7 +17,7 @@ class Updates(unittest.TestCase):
         (self.root/u.EXE).write_bytes(b'MZold')
     def entry(self,key,data,v=None):
         asset=u.EXE if key=='desktop' else key[7:]+'.qmodule'
-        v=v or ('A-v0.2.3.1' if key=='desktop' else '0.1.1')
+        v=v or ('A-v0.2.3.2' if key=='desktop' else '0.1.1')
         tag=v if key=='desktop' else 'module-test-'+v
         return dict(version=v,asset=asset,release=tag,url=u.RELEASE+tag+'/'+asset,size=len(data),sha256=hashlib.sha256(data).hexdigest(),min_core='A-v0.1.4',max_core='A-v0.2.3.99',player_schema=1,notes='Synthetic test')
     def manifest(self,key,e):return u.parse_manifest(json.dumps(dict(schema=2,components={key:e})).encode())
@@ -90,6 +90,31 @@ class Updates(unittest.TestCase):
         token=self.prep('desktop',b'MZnew')
         tx=u.transaction(self.root,token);u.verify(tx/'runner.exe',u.read_json(tx/'runner.json'))
         self.assertEqual((tx/'runner.exe').read_bytes(),b'MZold')
+    def test_staging_cleanup_keeps_rollback_and_unfinished(self):
+        from PySide6.QtCore import QLockFile
+        prior=self.prep('desktop',b'MZfirst');old=u.transaction(self.root,prior);u.set_phase(old,'committed')
+        keep=self.prep('desktop',b'MZnew');latest=u.transaction(self.root,keep);u.set_phase(latest,'committed')
+        pending=self.prep('desktop',b'MZpending');unfinished=u.transaction(self.root,pending)
+        unknown=latest.parent/'unknown';unknown.mkdir()
+        u.save_json(self.root/'updates'/'previous.json',{'token':keep})
+        u.save_json(self.root/'updates'/'active.json',{'token':pending})
+        self.assertIsNone(u.cleanup_staging(self.root,self.cancel));self.assertTrue(old.exists())
+        u.clear_active(self.root)
+        guard=QLockFile(str(self.root/'updates'/'.update.lock'));self.assertTrue(guard.tryLock(0))
+        try:self.assertIsNone(u.cleanup_staging(self.root,self.cancel))
+        finally:guard.unlock()
+        n,size,deferred=u.cleanup_staging(self.root,self.cancel)
+        self.assertEqual(n,1);self.assertGreater(size,0);self.assertFalse(old.exists())
+        self.assertTrue(latest.exists());self.assertTrue(unfinished.exists());self.assertTrue(unknown.exists())
+        u.verify_side(latest,u.plan_read(latest),'old')
+        self.assertEqual(u.cleanup_staging(self.root,self.cancel)[0],0)
+    def test_cleanup_requires_valid_rollback(self):
+        old=self.prep('desktop',b'MZfirst');u.set_phase(u.transaction(self.root,old),'committed')
+        latest=self.prep('desktop',b'MZnew');tx=u.transaction(self.root,latest);u.set_phase(tx,'committed')
+        u.save_json(self.root/'updates'/'previous.json',{'token':latest})
+        (tx/'old'/u.EXE).write_bytes(b'broken')
+        with self.assertRaises(ValueError):u.cleanup_staging(self.root,self.cancel)
+        self.assertTrue(u.transaction(self.root,old).exists())
     def test_module_hold_rejects_batch(self):
         raw=make_package('testmod','Test','def register(ctx): return {}',release='0.1.1')
         m=self.manifest('module:testmod',self.entry('module:testmod',raw))

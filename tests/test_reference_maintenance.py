@@ -35,6 +35,14 @@ class ReferenceTests(unittest.TestCase):
         with closing(sqlite3.connect(p)) as c,c:
             c.execute('INSERT INTO sections VALUES(?,?,?,?,?,?)',(2,'file_sources',json.dumps(cols),'["id"]',len(rows),h))
             c.execute('INSERT INTO blocks VALUES(?,?,?,?,?,?,?,?,?,?,?)',(2,2,0,1,2,2,'rows',len(raw),h,h,gzip.compress(raw)))
+        # Match the actual catalogue's six protection triggers and uniqueness constraints.
+        with closing(sqlite3.connect(p)) as c,c:
+            c.execute('CREATE UNIQUE INDEX fixture_section_name ON sections(name)')
+            c.execute('CREATE UNIQUE INDEX fixture_source_ordinal ON blocks(section,ordinal)')
+            c.execute('CREATE UNIQUE INDEX fixture_retrieval_ordinal ON retrieval_blocks(name,ordinal)')
+            for table in ('qm_reference_rules','qm_reference_manifest'):
+                for operation in ('INSERT','UPDATE','DELETE'):
+                    c.execute(f"CREATE TRIGGER protect_{table}_{operation.lower()} BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT,'reference rules require reviewed versioned replacement'); END")
         self.cat=Catalogue(self.root);self.cat.install(p);self.original=self.cat.sha;self.original_path=self.cat.pack.path
         self.m=ReferenceMaintenance(self.cat,Log());self.cancel=threading.Event()
     def put(self,name,members):
@@ -142,6 +150,24 @@ class ReferenceTests(unittest.TestCase):
         self.put('scripts.pkg',{A:NEW})
         with patch('src.core.reference_maintenance.disk_room',side_effect=OSError('disk full')):
             self.assertIn('incomplete',self.check()['status'])
+        self.assertEqual(self.cat.sha,self.original)
+    def test_real_protection_rules_preserved_and_enforced(self):
+        self.put('scripts.pkg',{A:NEW})
+        with closing(sqlite3.connect(self.original_path)) as c:
+            before=c.execute("SELECT name,tbl_name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name").fetchall()
+        self.assertEqual(len(before),6);self.assertEqual(self.check()['pending'],1)
+        with closing(sqlite3.connect(self.cat.pack.path)) as c:
+            self.assertEqual(c.execute("SELECT name,tbl_name,sql FROM sqlite_schema WHERE type='trigger' ORDER BY name").fetchall(),before)
+            for table in ('qm_reference_rules','qm_reference_manifest'):
+                with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM '+table)
+        self.assertEqual(self.cat.pack.rule('rule')['value'],{'example':True})
+    def test_unexpected_trigger_blocks_activation(self):
+        from src.core.reference_maintenance import write_overlay,Gate
+        import shutil
+        candidate=self.root/'unexpected.qmpack';shutil.copy2(self.original_path,candidate)
+        with closing(sqlite3.connect(candidate)) as c,c:
+            c.execute('CREATE TRIGGER unrelated AFTER INSERT ON blocks BEGIN SELECT 1; END')
+        with self.assertRaises(ValueError):write_overlay(candidate,[],{},Gate(self.cancel,lambda:True,lambda:True))
         self.assertEqual(self.cat.sha,self.original)
     def test_packed_decoder(self):
         # One string own value, no child names or children.
