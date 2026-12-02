@@ -1,8 +1,12 @@
 name: Alpha Windows test and build
+# Approved A-v0.2.3 local definition maintenance and verified release.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   connector:
@@ -78,17 +82,17 @@ jobs:
         run: |
           $env:PYTHONPATH = "$PWD"
           python tests/compiled_update_smoke.py dist/WoTQuartermaster.exe
-      - name: Compiled upgrade from released A-v0.2.2.1
+      - name: Compiled upgrade from released A-v0.2.2.2
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $old = Join-Path $env:RUNNER_TEMP 'qm-alpha-0141-baseline'
           $oldsrc = Join-Path $env:RUNNER_TEMP 'qm-alpha-0141-source'
-          gh release download A-v0.2.2.1 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -D "$old"
+          gh release download A-v0.2.2.2 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -D "$old"
           if ($LASTEXITCODE -ne 0) { throw 'Baseline release unavailable' }
-          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne 'd405645a5a656eeeec9491fb3721c82605b706d8332e3d23400d7f34ed9c7a10') { throw 'Baseline hash mismatch' }
-          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" 64e1602ca634ecb7e4386cb8678238895edf5fa9
+          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne '785c54098e9f6a032c2fe92b4fd396c9869107ffd6c8d4837a1a1bcf60c60c30') { throw 'Baseline hash mismatch' }
+          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" 0e066bd9d535c6073ca335b6bb8b72a6703eee87
           if ($LASTEXITCODE -ne 0) { throw 'Baseline source unavailable' }
           Expand-Archive "$env:RUNNER_TEMP/qm-old-source.zip" "$oldsrc"
           python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc"
@@ -101,3 +105,48 @@ jobs:
             dist/WoTQuartermaster.exe.sha256
             dist/resolved-build-dependencies.txt
           if-no-files-found: error
+
+  publish:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: WoTQuartermaster-alpha-test-build
+          path: dist
+      - name: Verify and publish tested release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=A-v0.2.3
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          grep -Fx "VERSION = '$tag'" src/core/foundation.py
+          (cd dist && tr -d '\r' < WoTQuartermaster.exe.sha256 | sha256sum -c -)
+          test "$(jq -r '.components.desktop.version' components.json)" = A-v0.2.2.2
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
+          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Incremental reference definition maintenance" --notes 'Local changed/added/removed XML definitions and indexed observations; native/derived reconciliation remains pending. Connector 0.1.5 and player schema unchanged. No private catalogue distributed.' --prerelease --latest=false
+          git fetch origin "refs/tags/$tag:refs/tags/$tag"
+          test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/verified-release"
+          gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern WoTQuartermaster.exe --dir "$RUNNER_TEMP/verified-release"
+          cmp dist/WoTQuartermaster.exe "$RUNNER_TEMP/verified-release/WoTQuartermaster.exe"
+          hash="$(sha256sum dist/WoTQuartermaster.exe | cut -d' ' -f1)"
+          size="$(stat -c '%s' dist/WoTQuartermaster.exe)"
+          jq --arg v "$tag" --arg sha "$hash" --argjson size "$size" --arg url "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/$tag/WoTQuartermaster.exe" '.components.desktop={version:$v,asset:"WoTQuartermaster.exe",release:$v,url:$url,size:$size,sha256:$sha,min_core:"A-v0.2.2.2",max_core:"A-v0.2.3",player_schema:1,notes:"Local incremental definition maintenance; native-derived reconciliation pending."}' components.json > components.next.json
+          mv components.next.json components.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add components.json
+          git commit -m 'Advertise verified A-v0.2.3 release'
+          git push origin HEAD:main
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          echo "VERIFIED_RELEASE_PUBLISHED $tag $hash $size"
