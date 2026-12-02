@@ -1,9 +1,6 @@
 name: Alpha Windows test and build
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/alpha-windows-build.yml']
 permissions:
   contents: read
 jobs:
