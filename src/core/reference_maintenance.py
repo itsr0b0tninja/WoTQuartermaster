@@ -322,6 +322,7 @@ class ReferenceMaintenance:
                     for name,size,f in member_entries(root,source,gate):
                         if name not in names:continue
                         if size>MAX_MEMBER:raise ValueError('Individual definition exceeds decoder safety limit')
+                        disk_room(self.catalogue.root)
                         raw=f.read(MAX_MEMBER+1)
                         if len(raw)!=size or digest(raw)!=wanted[name]:raise Deferred('Definition changed after fingerprint comparison')
                         fmt,node=xml_decode(raw)
@@ -330,11 +331,12 @@ class ReferenceMaintenance:
                         with c:
                             c.execute('DELETE FROM evidence WHERE name=?',(name,))
                             part=0;buf=''
-                            for token in encoder.iterencode(node):
-                                gate.check()
+                            for i,token in enumerate(encoder.iterencode(node)):
+                                if i%1024==0:gate.check()
                                 while token:
                                     room=128*1024-len(buf);buf+=token[:room];token=token[room:]
                                     if len(buf)==128*1024:
+                                        gate.check()
                                         disk_room(self.catalogue.root,512*1024)
                                         add_row(c,[name,part,wanted[name],'changed' if name in base else 'added',fmt,affected(name),buf]);part+=1;buf=''
                             if buf:add_row(c,[name,part,wanted[name],'changed' if name in base else 'added',fmt,affected(name),buf])
@@ -377,7 +379,8 @@ class ReferenceMaintenance:
                 except (OSError,ValueError):
                     self.log.error('Catalogue','REFERENCE_STATE_FAILED','Reference generation retained; maintenance state could not be saved')
                     return result('Reference evidence retained; history save failed',**summary,history=history)
-            self.stage.unlink(missing_ok=True)
+            try:self.stage.unlink(missing_ok=True)
+            except OSError:self.log.normal('Catalogue','REFERENCE_STAGE_CLEANUP_DEFERRED','Completed staging cleanup deferred')
             self.log.normal('Catalogue','REFERENCE_CHECK_COMPLETE',f'Hashed={read_count}; decoded={decoded_count}; changed={changed}; pending={len(new)}')
             return result(status,**summary,history=history)
         except Deferred:

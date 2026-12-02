@@ -99,6 +99,50 @@ class ReferenceTests(unittest.TestCase):
         with patch.object(self.cat,'install',side_effect=race):
             self.assertIn('Deferred',self.check()['status'])
         self.assertEqual(self.cat.pointer.read_bytes(),old)
+    def test_large_valid_overlay_above_original_cap(self):
+        # 70 MiB expanded definition data, beyond the exact live failure.
+        members={A:NEW}
+        payload=b'<root><value>'+b'x'*(1024*1024)+b'</value></root>'
+        members.update({f'scripts/item_defs/vehicles/usa/Large{i:03d}.xml':payload for i in range(70)})
+        p=self.packages/'scripts.pkg'
+        with zipfile.ZipFile(p,'w',compression=zipfile.ZIP_DEFLATED) as z:
+            for n,raw in members.items():z.writestr(n,raw)
+        r=self.check()
+        self.assertEqual(r['pending'],71);self.assertEqual(r['decoded'],71)
+        self.assertEqual(self.check()['hashed'],0)
+        with closing(sqlite3.connect(self.cat.pack.path)) as c:
+            self.assertGreater(c.execute('SELECT sum(raw_bytes) FROM blocks WHERE section=(SELECT id FROM sections WHERE name=?)',(SECTION,)).fetchone()[0],64*1024*1024)
+        self.assertEqual(file_hash(self.original_path),self.original)
+        self.assertFalse(self.m.stage.exists())
+    def test_resume_decoded_files(self):
+        self.put('scripts.pkg',{A:NEW,C:OLD})
+        from src.core import reference_maintenance as rm
+        original=rm.xml_decode;calls=[]
+        def stop(raw):
+            calls.append(raw)
+            if len(calls)==2:raise rm.Deferred('Test interruption')
+            return original(raw)
+        with patch.object(rm,'xml_decode',side_effect=stop):
+            self.assertIn('Deferred',self.check()['status'])
+        self.assertEqual(self.cat.sha,self.original)
+        with closing(sqlite3.connect(self.m.stage)) as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM done').fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT count(*) FROM sources').fetchone()[0],2)
+        with patch.object(rm,'xml_decode',wraps=original) as dec,patch.object(rm,'fingerprint',side_effect=AssertionError('Repeated hash')):
+            r=self.check();self.assertEqual(r['pending'],2);self.assertEqual(dec.call_count,1)
+        self.assertFalse(self.m.stage.exists())
+    def test_resume_invalidated_on_source_change(self):
+        self.put('scripts.pkg',{A:NEW,C:OLD})
+        from src.core import reference_maintenance as rm
+        with patch.object(rm,'xml_decode',side_effect=rm.Deferred('Test interruption')):
+            self.assertIn('Deferred',self.check()['status'])
+        self.put('scripts.pkg',{A:OLD})
+        r=self.check();self.assertEqual(r['pending'],0);self.assertEqual(self.cat.sha,self.original)
+    def test_disk_space_failure_retains_catalogue(self):
+        self.put('scripts.pkg',{A:NEW})
+        with patch('src.core.reference_maintenance.disk_room',side_effect=OSError('disk full')):
+            self.assertIn('incomplete',self.check()['status'])
+        self.assertEqual(self.cat.sha,self.original)
     def test_packed_decoder(self):
         # One string own value, no child names or children.
         raw=b'\x45\x4e\xa1\x62\x00\x00'+struct.pack('<HI',0,(1<<28)|3)+b'abc'

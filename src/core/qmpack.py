@@ -1,6 +1,6 @@
 """Read existing private QMPACK format; never execute stored schema or source."""
 from __future__ import annotations
-import gzip, hashlib, io, itertools, json, os, re, sqlite3, tempfile, threading
+import gzip, hashlib, io, itertools, json, os, re, shutil, sqlite3, tempfile, threading
 from collections import OrderedDict
 from contextlib import closing
 from pathlib import Path
@@ -185,6 +185,7 @@ class Catalogue:
     def install(self,source,cancel=None,before_activate=None):
         source=Path(source)
         if source.is_symlink() or not source.is_file():raise ValueError('Select a regular QMPACK file')
+        if shutil.disk_usage(self.root).free<source.stat().st_size+64*1024*1024:raise OSError('Insufficient disk space for catalogue installation')
         fd,tmp=tempfile.mkstemp(prefix='.qmpack-',dir=self.root);p=Path(tmp)
         try:
             h=hashlib.sha256();size=0
@@ -192,7 +193,7 @@ class Catalogue:
                 for chunk in iter(lambda:inp.read(1024*1024),b''):
                     if cancel and cancel.is_set():raise ValueError('Cancelled')
                     size+=len(chunk)
-                        h.update(chunk);out.write(chunk)
+                    h.update(chunk);out.write(chunk)
                 out.flush();os.fsync(out.fileno())
             pack=Pack(p);info=pack.validate(cancel);sha=h.hexdigest();dest=self.root/(sha+'.qmpack')
             if self.pack:
