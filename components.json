@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.1",
+      "version": "A-v0.2.1.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.1/WoTQuartermaster.exe",
-      "size": 51950630,
-      "sha256": "eac92fd78ecda3885bf37dd519fd384ba5ac4979852c99d2dd3df4e138eeda74",
-      "min_core": "A-v0.2.0",
-      "max_core": "A-v0.2.1",
+      "release": "A-v0.2.1.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.1.1/WoTQuartermaster.exe",
+      "size": 51952520,
+      "sha256": "afd58d8ae0d8cd1d86adfd67acf562049968ac22ce0132acc91e9726ec9dbbc8",
+      "min_core": "A-v0.2.1",
+      "max_core": "A-v0.2.1.1",
       "player_schema": 1,
-      "notes": "Expanded account-only synchronisation, quality and field diagnostics."
+      "notes": "Combat XP and optional inventory hotfix."
     }
   }
 }
