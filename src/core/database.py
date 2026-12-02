@@ -116,6 +116,56 @@ class PlayerDB:
                 db.execute('INSERT INTO battles VALUES(?,?,?,?,?,?)',(*ident,b,seq,time.time(),data)); count+=1
             if count:db.execute('UPDATE accounts SET revision=revision+1 WHERE region=? AND account=?',ident)
             return count
+    def observe_battle(self,scope,battle,observation):
+        """One row per account/arena; immutable distinct native observations.
+        Never add result revisions as extra battles or sum their rewards."""
+        b=identifier(battle)
+        digest=observation.get('digest')
+        if not isinstance(digest,str) or len(digest)!=64:raise ValueError('Invalid battle observation')
+        with self.lock,self.connect(write=True) as db:
+            ident=self._check(scope)
+            old=db.execute('SELECT payload FROM battles WHERE region=? AND account=? AND battle=?',(*ident,b)).fetchone()
+            if old:
+                value=json.loads(old[0])
+                if not isinstance(value,dict) or value.get('battle_schema')!=1:raise ValueError('Existing battle has different record format')
+                observations=value['observations']
+                if any(x['digest']==digest for x in observations):return 'duplicate'
+                if len(observations)>=16:raise ValueError('Battle revision limit; observation preserved in inbox')
+                observations.append(observation)
+                result='revision'
+            else:
+                observations=[observation]
+                result='new'
+            # Prefer a complete observation over a partial one; among equally
+            # complete observations use observed time, never arrival order.
+            latest=max(range(len(observations)),key=lambda i:(observations[i]['quality']=='complete',observations[i]['observed_at'],i))
+            modes={x['mode'] for x in observations}
+            confirmed=modes-{'unknown','random_unverified'}
+            mode='ai_or_mixed' if 'ai_or_mixed' in confirmed else ('conflict' if len(confirmed)>1 else next(iter(confirmed)) if confirmed else 'random_unverified' if 'random_unverified' in modes else 'unknown')
+            value=dict(battle_schema=1,mode=mode,mode_conflict=len(confirmed)>1,latest=latest,observations=observations)
+            data=payload(value)
+            if old:
+                db.execute('UPDATE battles SET payload=? WHERE region=? AND account=? AND battle=?',(data,*ident,b))
+            else:
+                seq=db.execute('SELECT COALESCE(MAX(sequence),0)+1 FROM battles WHERE region=? AND account=?',ident).fetchone()[0]
+                db.execute('INSERT INTO battles VALUES(?,?,?,?,?,?)',(*ident,b,seq,time.time(),data))
+            db.execute('UPDATE accounts SET revision=revision+1 WHERE region=? AND account=?',ident)
+            return result
+    def battle_summary(self,scope):
+        with self.lock,self.connect() as db:
+            ident=self._check(scope)
+            counts=dict(db.execute("SELECT COALESCE(json_extract(payload,'$.mode'),'unknown'),count(*) FROM battles WHERE region=? AND account=? GROUP BY 1",ident))
+            rows=db.execute('SELECT battle,payload FROM battles WHERE region=? AND account=? ORDER BY sequence DESC LIMIT 5',ident).fetchall()
+            recent=[]
+            for battle,raw in rows:
+                value=json.loads(raw)
+                if value.get('battle_schema')!=1:continue
+                obs=value['observations'][value['latest']]
+                personal=obs['data']['personal']
+                # Never silently sum multiple personal vehicles or avatar totals.
+                own=next(iter(personal.values())) if len(personal)==1 else {}
+                recent.append(dict(battle=battle,mode=value['mode'],quality=obs['quality'],credits=own.get('credits'),xp=own.get('xp'),revisions=len(value['observations'])))
+            return dict(total=sum(counts.values()),modes=counts,recent=recent)
     def battles(self,scope,limit=100):
         if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid limit')
         with self.lock,self.connect() as db:

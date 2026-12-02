@@ -175,3 +175,47 @@ class ConnectorTests(unittest.TestCase):
     def test_invalid_optional_inventory_rejected(self):
         self.section('depot',{'LOOT_BOX':{},'LOOT_BOX_status':'unavailable'})
         self.assertIn('Invalid',self.poll()['state'])
+
+    def battle_file(self,aid='123',account=None,mode=1,bots=False,xp=45,token=None,stamp=None):
+        import hashlib
+        account=account or self.s['account']
+        d=dict(common={'bonusType':mode,'arenaTypeID':5},personal={'2':{'credits':1000,'xp':xp,'damageDealt':123,'autoLoadCost':[20,0]}},avatar={'team':1},bots_present=bots,field_errors={})
+        digest=hashlib.sha256(json.dumps(d,ensure_ascii=True,sort_keys=True,separators=(',',':')).encode('ascii')).hexdigest()
+        from src.core.battle_inbox import mode_of
+        r=dict(schema=1,account=account,region='eu',installation=token or self.m['installation'],game_version='2.4.2.1',session='a'*32,battle_id=aid,observed_at=self.now if stamp is None else stamp,source='notice',digest=digest,mode=mode_of(d),data=d)
+        folder=self.root/'database'/'pending'/'battle-results'/'eu'/account/'results'
+        folder.mkdir(parents=True,exist_ok=True)
+        p=folder/(aid+'.'+digest+'.json');p.write_text(json.dumps(r))
+        return p,r
+    def test_battle_inbox_import_revisions_restart_and_modes(self):
+        p,_=self.battle_file()
+        r=self.poll()['battle_summary'];self.assertEqual(r['total'],1);self.assertEqual(r['modes'],{'random_pvp':1});self.assertFalse(p.exists())
+        a=self.db.active;rev=self.db.revision(a)
+        self.battle_file();self.poll()
+        self.assertEqual(self.db.revision(a),rev)
+        self.battle_file(xp=67,stamp=self.now+1)
+        r=self.poll()['battle_summary'];self.assertEqual(r['total'],1);self.assertEqual(r['recent'][0]['xp'],67);self.assertEqual(r['recent'][0]['revisions'],2)
+        self.battle_file(aid='124',mode=46)
+        self.battle_file(aid='125',bots=None)
+        r=self.poll()['battle_summary'];self.assertEqual(r['total'],3);self.assertEqual(r['modes'],{'random_pvp':1,'ai_or_mixed':1,'random_unverified':1})
+        self.c=Connector(self.root,self.db,self.log)
+        self.battle_file();self.assertEqual(self.poll()['battle_summary']['total'],3)
+        self.assertEqual(len(self.db.battles(self.db.active)),3)
+    def test_battle_inbox_account_isolation_and_invalid(self):
+        p,_=self.battle_file(account='c'*24)
+        self.assertEqual(self.poll()['battle_summary']['total'],0);self.assertTrue(p.exists())
+        self.s['account']='c'*24;self.s['revision']+=1
+        self.assertEqual(self.poll()['battle_summary']['total'],1);self.assertFalse(p.exists())
+        p,r=self.battle_file(aid='124')
+        r['data']['personal']['2']['playerName']='private';p.write_text(json.dumps(r))
+        result=self.poll();self.assertEqual(result['state'],'Connected — garage');self.assertEqual(result['battle_summary']['total'],1);self.assertEqual(result['battle_summary']['quarantined'],1)
+        self.assertFalse(p.exists())
+        self.s['account']='b'*24;self.s['revision']+=1
+        self.assertEqual(self.poll()['battle_summary']['total'],0)
+    def test_battle_inbox_previous_installation(self):
+        p,_=self.battle_file()
+        with patch('src.core.connector.bundle',return_value=b'repaired'),patch('src.core.updater.game_closed',return_value=True):
+            self.m=self.c.install(self.game,'eu',self.cancel)
+        self.s['installation']=self.m['installation'];self.s['session']='d'*32
+        self.assertEqual(self.poll()['battle_summary']['total'],1)
+        self.assertFalse(p.exists())

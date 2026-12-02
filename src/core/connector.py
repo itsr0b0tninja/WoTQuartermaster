@@ -8,8 +8,9 @@ from uuid import uuid4
 from .foundation import game_candidate
 from .backups import unsafe
 from . import updater
+from .battle_inbox import BattleInbox
 
-VERSION='0.1.2'
+VERSION='0.1.3'
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -115,6 +116,7 @@ class Connector:
         self.root=Path(root);self.player=player;self.log=log
         self.folder=self.root/'cache'/'connector';self.meta=self.root/'components'/'connector.json'
         self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None;self.last_coverage=None
+        self.battle_inbox=BattleInbox(self.root,self.player,self.log)
     def metadata(self):
         if not self.meta.exists():return None
         m=obj(read_bytes(self.meta,16384))
@@ -315,7 +317,8 @@ class Connector:
             for line in safe_detail:self.log.debug('Connector','FIELD_UNAVAILABLE',line)
             for name,status in optional.items():self.log.debug('Connector','OPTIONAL_INVENTORY',name+': '+status)
             self.last_coverage=health
+        battle_summary=self.battle_inbox.collect(self.scope,m,data.get('battle_collection'),cancel,now)
         self.last=(*marker,s['revision']);self.last_digest=digest
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())
         state='Connected — partial data' if partial else ('Connected — synchronising' if 'sections' in data and 'pending' in coverage.values() else 'Connected — garage')
-        return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail,optional_inventory=optional)
+        return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail,optional_inventory=optional,battle_summary=battle_summary)

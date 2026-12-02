@@ -252,6 +252,7 @@ class Window(QMainWindow,UpdatePage):
         self.connector_button=QPushButton('Install / repair Connector');self.connector_button.clicked.connect(self.install_connector);l.addWidget(self.connector_button)
         self.connector_label=label('Checking…');l.addWidget(self.connector_label)
         self.connector_coverage=label('Account sections: waiting for connection','muted');l.addWidget(self.connector_coverage)
+        self.battle_summary_label=label('Battle collection: waiting for account','muted');l.addWidget(self.battle_summary_label)
         l.addStretch()
     def install_connector(self):
         if self.connector_job is not None or self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.backups.pending.exists():
@@ -293,6 +294,18 @@ class Window(QMainWindow,UpdatePage):
         optional=s.get('optional_inventory',{})
         if 'LOOT_BOX' in optional:summary+='\nOptional loot-box inventory: '+optional['LOOT_BOX']
         self.connector_coverage.setText(summary)
+        b=s.get('battle_summary',{})
+        msg='Battle collection: waiting for account'
+        if b:
+            msg='Battle history: '+str(b.get('total','Unavailable'))+' saved for this account'
+            if 'modes' in b:msg+='\n'+('; '.join(k+': '+str(v) for k,v in sorted(b['modes'].items())) or 'No battles recorded')
+            if 'awaiting' in b:msg+='\nAwaiting results: '+str(b['awaiting'])+' | Queued: '+str(b['queued'])+' | Quarantined: '+str(b['quarantined'])
+            h=b.get('hook_health') or {}
+            if h:msg+='\nHooks: '+(', '.join(h.get('hooks',[])) or 'Unavailable')+' | Capture errors: '+str(h.get('errors',0))
+            if b.get('problem'):msg+='\nBattle collection issue: '+b['problem']
+            for row in b.get('recent',[]):
+                msg+='\n'+row['mode']+' | Credits: '+str(row['credits'] if row['credits'] is not None else '—')+' | XP: '+str(row['xp'] if row['xp'] is not None else '—')+' | '+row['quality']+' | '+str(row['revisions'])+' revision(s)'
+        self.battle_summary_label.setText(msg)
         self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
         balances=s.get('balances',{})
         self.balance_label.setText('    '.join(title+': '+(f'{balances[k]:,}' if balances.get(k) is not None else '—') for k,title in [('credits','Credits'),('free_xp','Free XP'),('gold','Gold'),('bonds','Bonds')]))
