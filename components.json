@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.3",
+      "version": "A-v0.2.3.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.3",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.3/WoTQuartermaster.exe",
-      "size": 51999714,
-      "sha256": "5c0adb367973f6b4bae895ac76c4dd08a8ad41ed95763e664007f032c85a50f3",
-      "min_core": "A-v0.2.2.2",
-      "max_core": "A-v0.2.3",
+      "release": "A-v0.2.3.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.3.1/WoTQuartermaster.exe",
+      "size": 52003398,
+      "sha256": "2403fd02c98d27f9f5cd2f845f08422af30d12c57790329db07011235115dc5f",
+      "min_core": "A-v0.2.3",
+      "max_core": "A-v0.2.3.1",
       "player_schema": 1,
-      "notes": "Local incremental definition maintenance; native-derived reconciliation pending."
+      "notes": "Disk-backed resumable reference maintenance; native-derived reconciliation pending."
     }
   }
 }
