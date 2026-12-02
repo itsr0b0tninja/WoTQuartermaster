@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.2",
+      "version": "A-v0.2.2.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.2",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.2/WoTQuartermaster.exe",
-      "size": 51974204,
-      "sha256": "3f5101c6bfa41454bfa54487c402dff69c207f3d467f097d25be1b735116b2cc",
-      "min_core": "A-v0.2.1.1",
-      "max_core": "A-v0.2.2",
+      "release": "A-v0.2.2.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.2.1/WoTQuartermaster.exe",
+      "size": 51975290,
+      "sha256": "d405645a5a656eeeec9491fb3721c82605b706d8332e3d23400d7f34ed9c7a10",
+      "min_core": "A-v0.2.2",
+      "max_core": "A-v0.2.2.1",
       "player_schema": 1,
-      "notes": "Battle history and Connector 0.1.3."
+      "notes": "Connector 0.1.4 install scheduling and delayed battle recovery."
     }
   }
 }
