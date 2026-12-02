@@ -198,7 +198,7 @@ class DataServices:
     def install(self,path,cancel):
         self.log.debug('Catalogue','IMPORT_START','Validating local reference pack')
         try:
-            info=self.catalogue.install(path,cancel)
+            info=self.catalogue.install(path,cancel);self.reference.last={'status':'Not checked'}
             self.log.normal('Catalogue','IMPORT_COMPLETE','Validated reference pack activated');return info
         except Exception:
             self.log.error('Catalogue','IMPORT_REJECTED','Reference pack rejected; prior generation retained');raise ValueError('Reference pack rejected') from None
@@ -220,7 +220,7 @@ class DataServices:
         return self.player_summary
     def read_service(self,name,*args,**kw):
         # No arbitrary SQL or caller-selected account. Absent data stays absent.
-        if name=='core_data_status':return {'player':dict(self.player_summary),'catalogue':self.catalogue.status()}
+        if name=='core_data_status':return {'player':dict(self.player_summary),'catalogue':self.catalogue.status(),'reference_maintenance':dict(self.reference.last)}
         if name=='core_data_lookup':
             pack=self.catalogue.pack
             return None if pack is None else pack.lookup(*args,**kw)

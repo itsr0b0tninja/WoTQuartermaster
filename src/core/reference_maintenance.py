@@ -16,7 +16,7 @@ INDEX='qm_local_definition'
 COLS=['member','part','sha256','status','format','affected','definition_json_part']
 PREFIXES=('scripts/item_defs/','scripts/arena_defs/','arena_defs/','scripts/vehicle_defs/','scripts/vehicles/')
 MAX_MEMBER=32*1024*1024
-MAX_RUN=256*1024*1024
+MAX_RUN=512*1024*1024
 MAX_OVERLAY=64*1024*1024
 MAX_MEMBERS=30000
 MAX_STATE=16*1024*1024
@@ -132,7 +132,10 @@ def read_state(path,sha,root):
         if not isinstance(d,dict) or d.get('schema')!=SCHEMA or d.get('catalogue')!=sha or d.get('game')!=str(root):return {}
         if not isinstance(d.get('inventory'),dict) or not isinstance(d.get('members'),dict) or len(d['members'])>MAX_MEMBERS:return {}
         if any(not isinstance(k,str) or not isinstance(v,str) or len(v)!=64 or any(c not in '0123456789abcdef' for c in v) for k,v in d['members'].items()):return {}
-        if not isinstance(d.get('history'),list) or not isinstance(d.get('summary'),dict):return {}
+        if not isinstance(d.get('history'),list) or len(d['history'])>30 or not isinstance(d.get('summary'),dict):return {}
+        if set(d['summary'])!={'game_patch','observed','hashed','decoded','changed','pending','affected'}:return {}
+        if not isinstance(d['summary']['game_patch'],str) or not isinstance(d['summary']['affected'],list):return {}
+        if any(type(d['summary'][k]) is not int or d['summary'][k]<0 for k in ('observed','hashed','decoded','changed','pending')):return {}
         return d
     except (OSError,ValueError,TypeError):return {}
 
@@ -176,9 +179,11 @@ def write_overlay(path,records,meta,gate):
 
 class ReferenceMaintenance:
     def __init__(self,catalogue,log):
-        self.catalogue=catalogue;self.log=log;self.path=catalogue.root/'reference-maintenance.json'
+        self.catalogue=catalogue;self.log=log;self.path=catalogue.root/'reference-maintenance.json';self.last={'status':'Not checked'}
     def check(self,game,cancel,current=lambda:True,closed=game_closed):
-        def result(status,**kw):return dict(kind='reference-maintenance',status=status,**kw)
+        def result(status,**kw):
+            self.last=dict(status=status,**{k:v for k,v in kw.items() if k!='history'})
+            return dict(kind='reference-maintenance',status=status,**kw)
         pack=self.catalogue.pack;old_sha=self.catalogue.sha
         if pack is None:return result('No catalogue installed')
         if not game or game_candidate(game) is None:return result('Game folder unavailable')
@@ -244,6 +249,7 @@ class ReferenceMaintenance:
                     if stamp(p)!=st:raise Deferred('Package changed during check')
                 if len(current_hash)>MAX_MEMBERS:raise ValueError('Definition count limit')
             if not current_hash:raise ValueError('No supported game definitions found')
+            if len(current_hash)>MAX_MEMBERS:raise ValueError('Definition count limit')
             # Missing previously known definitions are explicit removal
             # observations, not permission to delete historical native records.
             for name in set(base)|set(old):

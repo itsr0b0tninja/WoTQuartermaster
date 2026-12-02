@@ -390,6 +390,7 @@ class Window(QMainWindow,UpdatePage):
                     if result.get('affected'):msg+='\nAffected: '+', '.join(result['affected'])
                     self.reference_label.setText(msg);self.db_status.setText(msg)
                     if msg.startswith('Deferred'):self.reference_next=time.monotonic()+30
+                    elif msg.startswith('Check incomplete'):self.reference_next=time.monotonic()+900
                 else:self.db_status.setText(self.db_action+(' failed; original files preserved.' if isinstance(result,dict) and result.get('status','').startswith('Unavailable') else ' complete.'))
                 if self.db_action=='Import QMPACK':self.reference_next=0;self.reference_result={}
             except Exception:self.db_status.setText(self.db_action+' failed. Existing files preserved; see diagnostics.')
