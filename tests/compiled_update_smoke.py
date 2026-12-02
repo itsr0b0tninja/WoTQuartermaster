@@ -38,6 +38,13 @@ def main():
         assert ModuleStore(root).entries['testmod']['sha256']==e['sha256']
         assert PlayerDB(root).status()['battles']==1
         print('COMPILED_UPDATE_SMOKE_OK')
+    except Exception:
+        # Synthetic fixture only: retain the diagnostic reason before cleanup.
+        for evidence in (root/'updates'/'history.json',tx/'state.json',tx/'healthy.json',root/'logs'/'quartermaster.log'):
+            if evidence.is_file():
+                print('CI FAILURE EVIDENCE',evidence.name,flush=True)
+                print(evidence.read_text(encoding='utf-8',errors='replace')[-16000:],flush=True)
+        raise
     finally:
         # CI runner is isolated; stop only processes whose executable lives in this test directory.
         script="$r = "+repr(str(root))+"; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($r,[System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"

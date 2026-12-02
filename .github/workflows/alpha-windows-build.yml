@@ -1,4 +1,5 @@
 name: Alpha Windows test and build
+# Retry after first compiled helper failure; preserve failure diagnostics.
 on:
   workflow_dispatch:
   push:
