@@ -13,6 +13,7 @@ from ..core.foundation import VERSION,MODES,detect_game,game_candidate,atomic_te
 from ..core.database import DataServices
 from ..core.backups import Backups,inspect_archive,INTERVAL
 from .update_page import UpdatePage
+from ..core.connector import Connector, VERSION as CONNECTOR_VERSION
 from ..core.modules import Runtime,ModuleStore,Package,EXAMPLE,OFFICIAL,read_limited,ModuleUnavailable
 
 GROUPS=(('',('Overview','General Settings')),('PLAYER',('Garage','Crew','Depot','Research')),('ADVISORS',('Playstyles','Performance','Finance','Progression','Configuration','Tactics')),('BATTLE',('Map atlas','Battle')),('SYSTEM',('Data Manager','Modules','Settings','Updates')))
@@ -29,13 +30,14 @@ class Window(QMainWindow,UpdatePage):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.module_widgets={}; self.module_rows=None
+        self.connector=Connector(paths.root,self.data.player,log); self.connector_job=None;self.connector_installing=False;self.connector_state={'state':'Checking…'};self.connector_next=0
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
         # overrides SW_SHOWMAXIMIZED with SW_SHOWNOACTIVATE in Qt's show_sys().
         # Background refreshes must never raise or activate this window.
         root=QWidget(); self.setCentralWidget(root); layout=QVBoxLayout(root); layout.setContentsMargins(0,0,0,0); layout.setSpacing(0)
-        header=QFrame(); header.setObjectName('header'); h=QHBoxLayout(header); h.addWidget(label('WoTQuartermaster','heading')); h.addWidget(label(VERSION,'muted')); h.addStretch(); h.addWidget(label('Connector not installed','muted')); layout.addWidget(header)
+        header=QFrame(); header.setObjectName('header'); h=QHBoxLayout(header); h.addWidget(label('WoTQuartermaster','heading')); h.addWidget(label(VERSION,'muted')); h.addStretch(); self.connector_header=label('Connector: checking…','muted'); h.addWidget(self.connector_header); layout.addWidget(header)
         body=QHBoxLayout(); layout.addLayout(body,1); scroll=QScrollArea(); scroll.setWidgetResizable(True); scroll.setFixedWidth(172); sidebar=QFrame(); sidebar.setObjectName('sidebar'); sl=QVBoxLayout(sidebar); self.nav={}; self.pages={}; self.group=QButtonGroup(self); self.group.setExclusive(True)
         self.stack=QStackedWidget(); body.addWidget(scroll); body.addWidget(self.stack,1); scroll.setWidget(sidebar)
         for group,names in GROUPS:
@@ -75,7 +77,7 @@ class Window(QMainWindow,UpdatePage):
         if name=='Data Manager': self.refresh_logs()
         if name=='Modules': self.refresh_modules()
     def overview(self,l):
-        l.addWidget(label('No account connected','heading')); l.addWidget(label('Credits —    Free XP —    Gold —    Bonds —','muted')); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
+        self.account_label=label('No account connected','heading');l.addWidget(self.account_label);self.balance_label=label('Credits —    Free XP —    Gold —    Bonds —','muted');l.addWidget(self.balance_label); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
         self.module_health=label(self.runtime.summary(),'muted'); l.addWidget(self.module_health)
         self.db_health=label('Database: checking…','muted'); l.addWidget(self.db_health)
@@ -228,6 +230,7 @@ class Window(QMainWindow,UpdatePage):
     def data_manager(self,l):
         tabs=QTabWidget(); self.data_tabs=tabs; l.addWidget(tabs,1)
         databases=QWidget(); dl=QVBoxLayout(databases); tabs.addTab(databases,'Databases')
+        connector=QWidget(); self.connector_page(QVBoxLayout(connector)); tabs.addTab(connector,'Connector')
         backups=QWidget(); self.backup_page(QVBoxLayout(backups)); tabs.addTab(backups,'Backups')
         diagnostics=QWidget(); self.diagnostics(QVBoxLayout(diagnostics)); tabs.addTab(diagnostics,'Diagnostics')
         dl.addWidget(label('Game reference database','heading'))
@@ -237,7 +240,61 @@ class Window(QMainWindow,UpdatePage):
             b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.db_buttons.append(b)
         dl.addLayout(row);dl.addWidget(label('Persistent player database','heading'));self.player_label=label('Checking…');dl.addWidget(self.player_label)
         b=QPushButton('Check database integrity');b.clicked.connect(lambda:self.db_start('Check player database',self.data.check_player));dl.addWidget(b);self.db_buttons.append(b)
-        self.db_status=label('Local files only. No live account data collected.','muted');dl.addWidget(self.db_status);dl.addStretch()
+        self.db_status=label('Local files only. Connector collection uses the current account.','muted');dl.addWidget(self.db_status);dl.addStretch()
+    def connector_page(self,l):
+        l.addWidget(label('Read-only Connector '+CONNECTOR_VERSION,'heading'))
+        l.addWidget(label('Set and save the World of Tanks folder in Settings. Select your actual account region. Close the game before installing or updating the Connector.'))
+        self.connector_region=QComboBox();self.connector_region.addItems(['Choose region','eu','na','asia']);l.addWidget(self.connector_region)
+        try:
+            m=self.connector.metadata()
+            if m:self.connector_region.setCurrentText(m['region'])
+        except Exception:pass
+        self.connector_button=QPushButton('Install / repair Connector');self.connector_button.clicked.connect(self.install_connector);l.addWidget(self.connector_button)
+        self.connector_label=label('Checking…');l.addWidget(self.connector_label);l.addStretch()
+    def install_connector(self):
+        if self.connector_job is not None or self.update_job is not None or self.update_shutdown or self.backup_job is not None:
+            self.statusBar().showMessage('Maintenance or connection check in progress; retry shortly.',3000);return
+        game=self.settings.values['game_path'];region=self.connector_region.currentText()
+        if region=='Choose region' or not game:QMessageBox.warning(self,'Connector','Save a valid game folder and select the correct region first.');return
+        # Suspend polling during the confirmation dialog.
+        self.connector_installing=True
+        if QMessageBox.question(self,'Install read-only Connector','Install into the current game patch? Existing Connector/config files will be backed up. World of Tanks must be closed.')!=QMessageBox.StandardButton.Yes:
+            self.connector_installing=False;return
+        try:
+            self.connector_job=self.tasks.submit('connector-operation',lambda cancel:self.connector.install(game,region,cancel))
+            self.connector_label.setText('Installing…');self.connector_button.setEnabled(False)
+        except (RuntimeError,Full):
+            self.connector_installing=False;self.connector_label.setText('Task unavailable; retry later.')
+    def refresh_connector(self):
+        if self.connector_job is not None and self.connector_job.done():
+            job=self.connector_job;installing=self.connector_installing
+            self.connector_job=None;self.connector_next=time.monotonic()+5
+            try:
+                result=job.result()
+                if installing:
+                    self.connector_state={'state':'Installed — start World of Tanks'}
+                    self.statusBar().showMessage('Connector installed. Start World of Tanks and enter the garage.',10000)
+                else:
+                    self.connector_state=result
+                    if 'region' in result:self.data.player_summary=self.data.player.status()
+            except Exception as exc:
+                self.connector_state={'state':'Installation failed — '+str(exc) if installing else 'Connector task failed'}
+                if installing:QMessageBox.warning(self,'Connector installation failed',str(exc))
+            finally:self.connector_installing=False
+        s=self.connector_state;state=s['state'];self.connector_header.setText('Connector: '+state)
+        self.connector_label.setText(('Installing…' if self.connector_installing else state)+('\nRegion: '+s['region'].upper()+'\nGarage vehicles: '+str(s['garage_count'] if s['garage_count'] is not None else 'Unavailable') if 'region' in s else ''))
+        self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
+        balances=s.get('balances',{})
+        self.balance_label.setText('    '.join(title+': '+(f'{balances[k]:,}' if balances.get(k) is not None else '—') for k,title in [('credits','Credits'),('free_xp','Free XP'),('gold','Gold'),('bonds','Bonds')]))
+        busy=self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.connector_installing
+        if not busy and self.connector_job is None and time.monotonic()>=self.connector_next:
+            game=self.settings.values['game_path']
+            if not self.connector.meta.exists():
+                self.connector_state={'state':'Not installed'};self.connector_next=time.monotonic()+5
+            else:
+                try:self.connector_job=self.tasks.submit('connector-operation',lambda cancel:self.connector.poll(game,cancel),priority=15)
+                except (RuntimeError,Full):pass
+        self.connector_button.setEnabled(not busy and self.connector_job is None)
     def db_start(self,title,fn):
         if self.update_job is not None or self.update_shutdown:return
         if self.db_job is not None:return
@@ -262,8 +319,8 @@ class Window(QMainWindow,UpdatePage):
         p=self.data.player_summary; c=self.data.catalogue.pack
         info=c.info() if c else None
         self.catalogue_label.setText(('Revision '+str(info['revision'])+' · '+f"{info['sections']} sections · {info['indices']} retrieval indexes\n{info['rows']:,} source rows · {info['rules']} protected reference records\nLocal integrity validated at import; game compatibility not checked") if info else ('Catalogue unavailable; files preserved' if self.data.catalogue.error else 'No reference pack installed'))
-        self.player_label.setText(f"{p['status']} · Schema {p['schema'] if p['schema'] is not None else '—'}\nStored accounts: {p['accounts'] if p['accounts'] is not None else '—'} · Recorded battles: {p['battles'] if p['battles'] is not None else '—'}\nAwaiting Connector integration.")
-        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+('Offline candidate' if info else 'Unavailable')+'\nConnector: not installed\nBackups: '+self.backup_health())
+        self.player_label.setText(f"{p['status']} · Schema {p['schema'] if p['schema'] is not None else '—'}\nStored accounts: {p['accounts'] if p['accounts'] is not None else '—'} · Recorded battles: {p['battles'] if p['battles'] is not None else '—'}\nAccount data collected locally by Connector.")
+        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+('Offline candidate' if info else 'Unavailable')+ '\nConnector: '+self.connector_state['state']+'\nBackups: '+self.backup_health())
     def backup_page(self,l):
         l.addWidget(label('Local backups · automatic every 24 hours · retain latest three verified','muted'))
         self.backup_label=label('Checking backup status…');l.addWidget(self.backup_label)
@@ -477,7 +534,7 @@ class Window(QMainWindow,UpdatePage):
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates()
+        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates(); self.refresh_connector()
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
@@ -543,6 +600,6 @@ class Window(QMainWindow,UpdatePage):
                 self.log_window_state('WINDOW_STATE_SAVED',maximized)
         except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
         self.log.debug('Performance','SHUTDOWN_WINDOW','Window state persistence',duration_ms=round((time.monotonic()-phase_started)*1000,1))
-        self.tasks.cancel('database-operation'); self.tasks.cancel('backup-operation')
+        self.tasks.cancel('connector-operation'); self.tasks.cancel('database-operation'); self.tasks.cancel('backup-operation')
         if self.owns_runtime:self.runtime.shutdown()
         event.accept()
