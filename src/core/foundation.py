@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 'A-v0.2.2'
+VERSION = 'A-v0.2.2.1'
 MODULE_CORE_VERSION = '0.2.2'
 FOLDERS = ('modules', 'components', 'database', 'assets', 'cache', 'updates', 'backups', 'logs')
 DEFAULTS = dict(game_path='', remember_window='yes', maximized='no', geometry='',

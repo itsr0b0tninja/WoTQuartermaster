@@ -219,3 +219,20 @@ class ConnectorTests(unittest.TestCase):
         self.s['installation']=self.m['installation'];self.s['session']='d'*32
         self.assertEqual(self.poll()['battle_summary']['total'],1)
         self.assertFalse(p.exists())
+
+    def test_recovery_health_and_awaiting_survive_repair(self):
+        from src.core.connector import SECTIONS
+        for name,(_,_,shape) in SECTIONS.items():self.section(name,shape())
+        folder=self.root/'database'/'pending'/'battle-results'/'eu'/self.s['account']/'awaiting'
+        folder.mkdir(parents=True);marker=folder/'123.json';marker.write_text('{}')
+        recovery=dict(requests=1,success=0,native_failure=1,timeout=0,discard=0,projection_error=0,request_error=0,exhausted=0,expired=0,rearmed=1,last='native_failure',code=-7)
+        self.s['data']['battle_collection']=dict(hooks=['arena','notice','posted'],events=0,saved=0,recovered=0,errors=0,last_error=None,recovery=recovery)
+        result=self.poll();self.assertEqual(result['battle_summary']['awaiting'],1)
+        self.assertEqual(result['battle_summary']['total'],0);self.assertEqual(result['battle_summary']['hook_health']['recovery'],recovery)
+        self.assertEqual(set(result['coverage'].values()),{'ok'})
+        with patch('src.core.connector.bundle',return_value=b'repaired'),patch('src.core.updater.game_closed',return_value=True):
+            self.m=self.c.install(self.game,'eu',self.cancel)
+        self.s['installation']=self.m['installation'];self.s['session']='d'*32
+        self.assertEqual(self.poll()['battle_summary']['awaiting'],1);self.assertTrue(marker.exists())
+        self.battle_file()
+        result=self.poll()['battle_summary'];self.assertEqual(result['total'],1);self.assertEqual(result['awaiting'],0);self.assertFalse(marker.exists())

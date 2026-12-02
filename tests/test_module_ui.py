@@ -38,3 +38,41 @@ class ModuleUI(unittest.TestCase):
     def test_runtime_page_fault_does_not_break_navigation(self):
         store=ModuleStore(self.paths.root);store.install(EXAMPLE,approved_digest=Package.parse(EXAMPLE).digest);w=self.window()
         w.navigate('Example module');w.runtime.fault('example',RuntimeError('test failure'));w.refresh();self.assertNotIn('Example module',w.module_widgets);w.navigate('Overview');w.navigate('Modules');self.assertIn('Runtime failed',w.module_list.item(0).text());self.finish(w)
+
+    def test_connector_manual_install_during_poll(self):
+        from concurrent.futures import Future
+        from unittest.mock import patch
+        from PySide6.QtWidgets import QMessageBox
+        w=self.window();w.timer.stop()
+        if w.backup_job is not None:
+            w.backup_job.result(timeout=30);w.refresh_backups()
+        if w.update_job is not None:
+            try:w.update_job.result(timeout=30)
+            except Exception:pass
+            w.refresh_updates()
+        w.connector_region.setCurrentText('eu')
+        poll=Future();install=Future()
+        w.connector_job=poll;w.connector_next=float('inf')
+        w.refresh_connector()
+        self.assertTrue(w.connector_button.isEnabled())
+        with patch.object(QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes),patch.object(w.tasks,'submit',return_value=install) as submit:
+            w.install_connector()
+            self.assertFalse(w.connector_button.isEnabled())
+            self.assertIsNotNone(w.connector_install_request)
+            submit.assert_not_called()
+            w.install_connector();submit.assert_not_called()
+            poll.set_result({'state':'Polled'})
+            w.refresh_connector()
+            submit.assert_called_once()
+            self.assertTrue(w.connector_job_install)
+            self.assertIs(w.connector_job,install)
+            install.set_result({})
+            w.refresh_connector()
+            self.assertFalse(w.connector_installing)
+            self.assertTrue(w.connector_button.isEnabled())
+            self.assertIn('Installed',w.connector_state['state'])
+        w.backup_job=Future()
+        w.refresh_connector()
+        self.assertFalse(w.connector_button.isEnabled())
+        w.backup_job=None
+        self.finish(w)

@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.3'
+VERSION = '0.1.4'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -638,6 +638,7 @@ class BattleCollector(object):
         self.base=os.path.join(os.path.dirname(os.path.dirname(dest)),'database','pending','battle-results',region)
         self.active=True;self.hooks={};self.account=None;self.next_recovery=0;self.inflight=None
         self.cursor=0;self.events=0;self.saved=0;self.recovered=0;self.last_error=None;self.errors=0;self.bind_errors={}
+        self.recovery=dict(requests=0,success=0,native_failure=0,timeout=0,discard=0,projection_error=0,request_error=0,exhausted=0,expired=0,rearmed=0,last=None,code=None)
     def folder(self,account,kind):
         if not re.match(r'^[a-f0-9]{24}\Z',account):raise ValueError('Invalid battle account')
         path=os.path.join(self.base,account,kind)
@@ -692,7 +693,7 @@ class BattleCollector(object):
         if os.path.exists(path):return
         _,region,token,patch=self.cfg
         atomic_write(path,dict(schema=1,account=account,region=region,installation=token,
-                               game_version=patch,battle_id=aid,started_at=now,attempts=0,next_at=now+30),durable=True)
+                               game_version=patch,battle_id=aid,started_at=now,attempts=0,next_at=now+30,retry_version=VERSION),durable=True)
     def arena_ready(self,*args,**kwargs):
         if not self.active:return
         try:
@@ -738,13 +739,22 @@ class BattleCollector(object):
             self.capture(getattr(result,'results',result),reusable.arenaUniqueID,
                          reusable.personal.avatar.accountDBID,'posted')
         except Exception as exc:self.fail(exc)
+    def recovery_event(self,name,code=None):
+        # No account identifier, arena ID or result payload in diagnostics.
+        self.recovery[name]+=1
+        self.recovery['last']=name
+        if code is not None:self.recovery['code']=code
     def recover(self,account,now=None):
-        # Only called in a synced garage, one bounded request at a time.
+        # Native cache get is the exact read-only request used by BattleResultsGetter.
+        # Keep one outstanding request, a durable budget, and a fenced callback.
         now=time.time() if now is None else now
-        self.account=account
         if self.inflight is not None:
-            if now-self.inflight[2]<60:return
-            self.inflight=None
+            if self.inflight[0]!=account:
+                self.recovery_event('discard');self.inflight=None
+            elif now-self.inflight[2]<60:return
+            else:
+                self.recovery_event('timeout');self.inflight=None
+        self.account=account
         if now<self.next_recovery:return
         self.next_recovery=now+BATTLE_RETRY_INTERVAL
         folder=self.folder(account,'awaiting')
@@ -766,31 +776,63 @@ class BattleCollector(object):
                     p['region']!=self.cfg[1] or not re.match(r'^[a-f0-9]{32}\Z',p['installation'])):
                     raise ValueError('Pending battle identity mismatch')
                 attempts=number(p['attempts'])
-                if attempts<0 or attempts>=BATTLE_RETRY_MAX or now<p['next_at']:continue
-                if not 0<=now-p['started_at']<=7*86400:continue
-                from gui.shared.gui_items.processors.common import BattleResultsGetter
+                if attempts<0:raise ValueError('Invalid recovery attempts')
+                age=now-p['started_at']
+                if not 0<=age<=7*86400:
+                    if p.get('recovery_end')!='expired':
+                        p['recovery_end']='expired';atomic_write(path,p,durable=True);self.recovery_event('expired')
+                    continue
+                # Once only: re-arm legacy 0.1.3 markers, retaining their old attempt count.
+                # Connector repairs/restarts at 0.1.4 cannot reset this budget again.
+                if 'retry_version' not in p:
+                    p['prior_attempts']=attempts;p['attempts']=attempts=0
+                    p['retry_version']=VERSION;p['next_at']=now
+                    p.pop('recovery_end',None)
+                    atomic_write(path,p,durable=True);self.recovery_event('rearmed')
+                if attempts>=BATTLE_RETRY_MAX:
+                    if p.get('recovery_end')!='exhausted':
+                        p['recovery_end']='exhausted';atomic_write(path,p,durable=True);self.recovery_event('exhausted')
+                    continue
+                if now<p['next_at']:continue
+                from helpers import isPlayerAccount
+                player=BigWorld.player()
+                if not isPlayerAccount() or account_key(player)!=account:
+                    self.recovery_event('discard');return
                 p['attempts']=attempts+1;p['next_at']=now+min(900,30*2**attempts)
                 atomic_write(path,p,durable=True)
                 ticket=(account,aid,now)
                 self.inflight=ticket
-                def finished(result):
-                    if not self.active or self.inflight!=ticket:return
+                self.recovery_event('requests')
+                def finished(code,raw):
+                    if not self.active:return
+                    if self.inflight!=ticket:
+                        self.recovery_event('discard');return
                     self.inflight=None
                     try:
                         from helpers import isPlayerAccount
-                        if not isPlayerAccount() or account_key(BigWorld.player())!=account:return
-                        if result.success and self.capture(result.auxData,aid,source='recovery',expected=account):
-                            self.recovered+=1
-                    except Exception as exc:self.fail(exc)
-                try:BattleResultsGetter(int(aid)).request(callback=finished)
+                        if self.account!=account or not isPlayerAccount() or account_key(BigWorld.player())!=account:
+                            self.recovery_event('discard');return
+                        if not isinstance(code,integer_types) or isinstance(code,bool) or not -2**31<=code<2**31:
+                            raise ValueError('Invalid native response code')
+                        if code<0:
+                            self.recovery_event('native_failure',code);return
+                        # Only the native result's own account/arena identity is accepted.
+                        if self.capture(raw,aid,source='recovery',expected=account):
+                            self.recovered+=1;self.recovery_event('success',code)
+                        else:self.recovery_event('discard')
+                    except Exception as exc:
+                        self.recovery_event('projection_error');self.fail(exc)
+                try:player.battleResultsCache.get(int(aid),finished)
                 except Exception:
-                    self.inflight=None
+                    if self.inflight==ticket:self.inflight=None
+                    self.recovery_event('request_error')
                     raise
                 return
             except Exception as exc:self.fail(exc)
     def health(self):
         return dict(hooks=sorted(self.hooks),events=self.events,saved=self.saved,
-                    recovered=self.recovered,errors=self.errors,last_error=self.last_error)
+                    recovered=self.recovered,errors=self.errors,last_error=self.last_error,
+                    recovery=dict(self.recovery))
 
 class Connector(object):
     def __init__(self):

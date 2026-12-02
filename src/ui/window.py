@@ -30,7 +30,7 @@ class Window(QMainWindow,UpdatePage):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.module_widgets={}; self.module_rows=None
-        self.connector=Connector(paths.root,self.data.player,log); self.connector_job=None;self.connector_installing=False;self.connector_state={'state':'Checking…'};self.connector_next=0
+        self.connector=Connector(paths.root,self.data.player,log); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
@@ -254,24 +254,38 @@ class Window(QMainWindow,UpdatePage):
         self.connector_coverage=label('Account sections: waiting for connection','muted');l.addWidget(self.connector_coverage)
         self.battle_summary_label=label('Battle collection: waiting for account','muted');l.addWidget(self.battle_summary_label)
         l.addStretch()
+    def connector_maintenance_busy(self):
+        return self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.backups.pending.exists()
     def install_connector(self):
-        if self.connector_job is not None or self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.backups.pending.exists():
-            self.statusBar().showMessage('Maintenance or connection check in progress; retry shortly.',3000);return
+        if self.connector_installing or self.connector_maintenance_busy():
+            self.statusBar().showMessage('Maintenance in progress; retry shortly.',3000);return
         game=self.settings.values['game_path'];region=self.connector_region.currentText()
         if region=='Choose region' or not game:QMessageBox.warning(self,'Connector','Save a valid game folder and select the correct region first.');return
-        # Suspend polling during the confirmation dialog.
+        # Reserve the manual request before opening the nested Qt event loop.
+        # A routine poll may finish during confirmation, but cannot be mistaken for an install.
         self.connector_installing=True
+        self.connector_button.setEnabled(False)
         if QMessageBox.question(self,'Install read-only Connector','Install into the current game patch? Existing Connector/config files will be backed up. World of Tanks must be closed.')!=QMessageBox.StandardButton.Yes:
-            self.connector_installing=False;return
+            self.connector_installing=False;self.connector_button.setEnabled(not self.connector_maintenance_busy());return
+        self.connector_install_request=(game,region)
+        self.start_connector_install()
+    def start_connector_install(self):
+        if self.connector_install_request is None or self.connector_job is not None:return
+        game,region=self.connector_install_request
+        self.connector_install_request=None
+        if self.connector_maintenance_busy():
+            self.connector_installing=False
+            self.statusBar().showMessage('Maintenance in progress; retry installation.',3000);return
         try:
             self.connector_job=self.tasks.submit('connector-operation',lambda cancel:self.connector.install(game,region,cancel))
-            self.connector_label.setText('Installing…');self.connector_button.setEnabled(False)
+            self.connector_job_install=True
+            self.connector_label.setText('Installing…')
         except (RuntimeError,Full):
             self.connector_installing=False;self.connector_label.setText('Task unavailable; retry later.')
     def refresh_connector(self):
         if self.connector_job is not None and self.connector_job.done():
-            job=self.connector_job;installing=self.connector_installing
-            self.connector_job=None;self.connector_next=time.monotonic()+5
+            job=self.connector_job;installing=self.connector_job_install
+            self.connector_job=None;self.connector_job_install=False;self.connector_next=time.monotonic()+5
             try:
                 result=job.result()
                 if installing:
@@ -283,9 +297,11 @@ class Window(QMainWindow,UpdatePage):
             except Exception as exc:
                 self.connector_state={'state':'Installation failed — '+str(exc) if installing else 'Connector task failed'}
                 if installing:QMessageBox.warning(self,'Connector installation failed',str(exc))
-            finally:self.connector_installing=False
+            finally:
+                if installing:self.connector_installing=False
+        self.start_connector_install()
         s=self.connector_state;state=s['state'];self.connector_header.setText('Connector: '+state)
-        self.connector_label.setText(('Installing…' if self.connector_installing else state)+('\nRegion: '+s['region'].upper()+'\nGarage vehicles: '+str(s['garage_count'] if s['garage_count'] is not None else 'Unavailable') if 'region' in s else ''))
+        self.connector_label.setText(('Installing…' if self.connector_job_install else ('Waiting for connection check…' if self.connector_install_request is not None else state))+('\nRegion: '+s['region'].upper()+'\nGarage vehicles: '+str(s['garage_count'] if s['garage_count'] is not None else 'Unavailable') if 'region' in s else ''))
         coverage=s.get('coverage',{})
         summary='Account sections: '+str(sum(v=='ok' for v in coverage.values()))+'/'+str(len(coverage))+' complete' if coverage else 'Account sections: waiting for connection'
         if coverage:summary+='\n'+'\n'.join(name.replace('_',' ').title()+': '+status for name,status in coverage.items())
@@ -302,6 +318,8 @@ class Window(QMainWindow,UpdatePage):
             if 'awaiting' in b:msg+='\nAwaiting results: '+str(b['awaiting'])+' | Queued: '+str(b['queued'])+' | Quarantined: '+str(b['quarantined'])
             h=b.get('hook_health') or {}
             if h:msg+='\nHooks: '+(', '.join(h.get('hooks',[])) or 'Unavailable')+' | Capture errors: '+str(h.get('errors',0))
+            if h.get('recovery'):
+                rec=h['recovery'];msg+='\nRecovery: '+str(rec['requests'])+' requested | '+str(rec['success'])+' recovered | last: '+str(rec['last'] or '—')
             if b.get('problem'):msg+='\nBattle collection issue: '+b['problem']
             for row in b.get('recent',[]):
                 msg+='\n'+row['mode']+' | Credits: '+str(row['credits'] if row['credits'] is not None else '—')+' | XP: '+str(row['xp'] if row['xp'] is not None else '—')+' | '+row['quality']+' | '+str(row['revisions'])+' revision(s)'
@@ -309,7 +327,7 @@ class Window(QMainWindow,UpdatePage):
         self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
         balances=s.get('balances',{})
         self.balance_label.setText('    '.join(title+': '+(f'{balances[k]:,}' if balances.get(k) is not None else '—') for k,title in [('credits','Credits'),('free_xp','Free XP'),('gold','Gold'),('bonds','Bonds')]))
-        busy=self.update_job is not None or self.update_shutdown or self.backup_job is not None or self.connector_installing or self.backups.pending.exists()
+        busy=self.connector_maintenance_busy() or self.connector_installing
         if not busy and self.connector_job is None and time.monotonic()>=self.connector_next:
             game=self.settings.values['game_path']
             if not self.connector.meta.exists():
@@ -317,7 +335,7 @@ class Window(QMainWindow,UpdatePage):
             else:
                 try:self.connector_job=self.tasks.submit('connector-operation',lambda cancel:self.connector.poll(game,cancel),priority=15)
                 except (RuntimeError,Full):pass
-        self.connector_button.setEnabled(not busy and self.connector_job is None)
+        self.connector_button.setEnabled(not busy)
     def db_start(self,title,fn):
         if self.update_job is not None or self.update_shutdown:return
         if self.db_job is not None:return
@@ -610,7 +628,7 @@ class Window(QMainWindow,UpdatePage):
         QTimer.singleShot(0,self,lambda:self.log_window_state('WINDOW_STATE_RESTORED',maximized))
         QTimer.singleShot(500,self,lambda:self.log_window_state('WINDOW_STATE_SETTLED',maximized) if self.isVisible() else None)
     def closeEvent(self,event):
-        if self.connector_installing and self.connector_job is not None and not self.connector_job.done():
+        if self.connector_installing and (self.connector_install_request is not None or (self.connector_job_install and self.connector_job is not None and not self.connector_job.done())):
             self.statusBar().showMessage('Wait for Connector installation to finish.',3000);event.ignore();return
         if self.update_job is not None and not self.update_shutdown:
             self.cancel_update();event.ignore();return

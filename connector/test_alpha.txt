@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.3' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.4' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -141,3 +141,55 @@ try:
     except ValueError:pass
 finally:shutil.rmtree(root)
 print('CONNECTOR_BATTLE_INBOX_OK')
+
+# Native cache callback shape and durable recovery budget, without a game account.
+root=tempfile.mkdtemp()
+try:
+    dest=os.path.join(root,'cache','connector');os.makedirs(dest)
+    cfg=(dest,'eu','a'*32,'2.4.2.1')
+    h=types.ModuleType('helpers');h.isPlayerAccount=lambda:True;sys.modules['helpers']=h
+    m.BigWorld.player=lambda:p
+    callbacks=[]
+    class Cache(object):
+        def get(self,aid,cb):
+            assert aid==123
+            callbacks.append(cb)
+    p.battleResultsCache=Cache()
+    b=m.BattleCollector(cfg,'b'*32);b.remember(key,'123',1)
+    path=os.path.join(b.folder(key,'awaiting'),'123.json')
+    with open(path) as f:legacy=json.load(f)
+    del legacy['retry_version'];legacy['attempts']=12;legacy['next_at']=99999
+    m.atomic_write(path,legacy,durable=True)
+    b.recover(key,31)
+    assert b.recovery['rearmed']==1 and b.recovery['requests']==1
+    callbacks.pop()(-7,None)
+    assert b.recovery['native_failure']==1 and b.recovery['code']==-7
+    b.stop()
+    b=m.BattleCollector((dest,'eu','d'*32,'2.4.2.1'),'c'*32)
+    b.recover(key,61)
+    assert b.recovery['rearmed']==0 and b.recovery['requests']==1
+    late=callbacks.pop()
+    b.recover(key,121)
+    assert b.recovery['timeout']==1 and len(callbacks)==1
+    late(0,raw)
+    assert b.recovery['discard']==1 and b.recovered==0
+    callbacks.pop()(0,raw)
+    assert b.recovered==1 and b.recovery['success']==1
+    assert os.path.exists(path) and len(os.listdir(b.folder(key,'results')))==1
+    b.recover(key,241)
+    assert not callbacks
+    # A pending result cannot be imported under a changed native account.
+    os.remove(os.path.join(b.folder(key,'results'),os.listdir(b.folder(key,'results'))[0]))
+    b.recover(key,361)
+    assert len(callbacks)==1
+    p.databaseID=456;callbacks.pop()(0,raw);p.databaseID=123
+    assert b.recovery['discard']==2 and b.recovered==1
+    with open(path) as f:pending=json.load(f)
+    pending['attempts']=m.BATTLE_RETRY_MAX;pending['next_at']=0
+    m.atomic_write(path,pending,durable=True)
+    b.recover(key,1000);b.recover(key,1030)
+    assert b.recovery['exhausted']==1 and not callbacks
+    assert os.path.exists(path)
+    with open(path) as f:assert json.load(f)['recovery_end']=='exhausted'
+finally:shutil.rmtree(root)
+print('CONNECTOR_DELAYED_RECOVERY_OK')
