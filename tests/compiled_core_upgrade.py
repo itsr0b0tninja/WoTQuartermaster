@@ -1,4 +1,4 @@
-"""Verify actual A-v0.1.4 helper updating to separately compiled A-v0.1.4.1.
+"""Verify actual A-v0.1.4.1 helper updating to separately compiled A-v0.1.5.
 Synthetic catalogue and account; no private data, no game files.
 """
 import json,shutil,subprocess,sys,tempfile,threading
@@ -13,8 +13,8 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue
 from test_database import fixture
-assert VERSION=='A-v0.1.4'
-NEXT='A-v0.1.4.1'
+assert VERSION=='A-v0.1.4.1'
+NEXT='A-v0.1.5'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
