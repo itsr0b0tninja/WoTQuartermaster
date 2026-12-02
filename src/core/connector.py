@@ -103,9 +103,6 @@ class Connector:
         for p,b in old.items():
             if b is not None:atomic_bytes(backup/('previous-installation.json' if p==self.meta else p.name),b)
         if cancel.is_set() or not updater.game_closed():raise ValueError('Installation cancelled or game running')
-        else:
-            previous=self.player.read(self.scope,'garage','selected')
-            if previous is not None:records.append(('garage','selected',previous['value'],'stale'))
         changed=[]
         try:
             for p,b in ((ini,config),(target,raw),(self.meta,json.dumps(m,sort_keys=True).encode())):
@@ -197,6 +194,9 @@ class Connector:
             if previous is not None:records.append(('garage','inventory',previous['value'],'stale'))
         if 'selected_tank' not in errors:
             records.append(('garage','selected',selected,'unverified' if any(k in errors for k in ('tank_name','tank_tier','combat_xp')) else 'verified'))
+        else:
+            previous=self.player.read(self.scope,'garage','selected')
+            if previous is not None:records.append(('garage','selected',previous['value'],'stale'))
         changed=[]
         for kind,k,v,q in records:
             prev=self.player.read(self.scope,kind,k)

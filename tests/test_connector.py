@@ -50,3 +50,42 @@ class ConnectorTests(unittest.TestCase):
         self.poll();self.s['status']='stopped';self.s['revision']+=1;self.assertEqual(self.poll()['state'],'Game closed')
         self.s['session']='d'*32;self.s['revision']=1;self.s['status']='garage';self.assertIn('Connected',self.poll()['state'])
         self.s['session']='a'*32;self.assertIn('Invalid',self.poll()['state'])
+
+    def test_install_does_not_require_account_and_repair_preserves_old_bytes(self):
+        self.assertIsNone(self.db.active)
+        self.assertEqual(self.db.status()['accounts'],0)
+        old_ini=(self.mods/'connector.ini').read_bytes()
+        old_meta=self.c.meta.read_bytes()
+        with patch('src.core.connector.bundle',return_value=b'repaired'),patch('src.core.updater.game_closed',return_value=True):
+            m=self.c.install(self.game,'eu',self.cancel)
+        backup=self.root/'backups'/('connector-'+m['installation'])
+        self.assertEqual((backup/MOD).read_bytes(),b'test connector')
+        self.assertEqual((backup/'connector.ini').read_bytes(),old_ini)
+        self.assertEqual((backup/'previous-installation.json').read_bytes(),old_meta)
+        self.assertEqual((self.mods/MOD).read_bytes(),b'repaired')
+        self.assertIsNone(self.db.active)
+    def test_missing_fields_mark_previous_values_stale(self):
+        self.s['data']['selected_tank']={'tank_id':2}
+        self.poll()
+        self.s['revision']+=1
+        self.s['data']['credits']=None
+        self.s['data']['garage']=None
+        self.s['data']['selected_tank']=None
+        self.s['field_errors']={'credits':'Unavailable','garage':'Unavailable','selected_tank':'Unavailable'}
+        self.assertIn('partial',self.poll()['state'])
+        a=self.db.active
+        for kind,key,value in [('finance','credits',100),('garage','selected',{'tank_id':2})]:
+            r=self.db.read(a,kind,key)
+            self.assertEqual(r['value'],value)
+            self.assertEqual(r['quality'],'stale')
+        self.assertEqual(self.db.read(a,'garage','inventory')['quality'],'stale')
+    def test_conflicting_same_revision_rejected(self):
+        self.poll()
+        self.s['data']['credits']=123
+        self.assertIn('Invalid',self.poll()['state'])
+        self.assertIsNone(self.db.active)
+        self.s['revision']+=1
+        self.s['data']['credits']=None
+        self.s['field_errors']={'credits':'Unavailable'}
+        self.poll()
+        self.assertEqual(self.db.read(self.db.active,'finance','credits')['value'],100)

@@ -20,7 +20,7 @@ class BackupUI(unittest.TestCase):
                 w=Window(p,settings,log,tasks,Events(log),Health(log,tasks))
                 try:
                     w.show();w.navigate('Data Manager');tabs=w.data_tabs
-                    self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],['Databases','Backups','Diagnostics'])
+                    self.assertEqual([tabs.tabText(i) for i in range(tabs.count())],['Databases','Backups','Diagnostics','Connector'])
                     for style in ('QTabBar::tab {background:#30363c;color:#e2e5e8','QTabBar::tab:selected {background:#46505b;color:#ffffff','QTabBar::tab:disabled'):
                         self.assertIn(style,STYLE)
                     tabs.setCurrentIndex(1);app.processEvents()

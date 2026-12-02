@@ -46,7 +46,7 @@ jobs:
           python -m pip freeze > resolved-build-dependencies.txt
       - name: Validate bundled Connector bytecode
         run: python -c "from src.core.connector import bundle; assert bundle()"
-      - name: Run cumulative regression tests
+      - name: Run cumulative regression tests # installation and tab regression correction
         run: python -m unittest discover -s tests -v
       - name: Native Windows window-state regression
         env:
