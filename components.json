@@ -1,4 +1,17 @@
 {
   "schema": 2,
-  "components": {}
+  "components": {
+    "desktop": {
+      "version": "A-v0.1.4.1",
+      "asset": "WoTQuartermaster.exe",
+      "release": "A-v0.1.4.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.1.4.1/WoTQuartermaster.exe",
+      "size": 51808117,
+      "sha256": "ed6ad2f40934e5e40c2d6610c01f5b89d434342188c1b437b796951db90e16a4",
+      "min_core": "A-v0.1.4",
+      "max_core": "A-v0.1.4.1",
+      "player_schema": 1,
+      "notes": "Automatic updater acceptance test. No gameplay changes or game database downloads."
+    }
+  }
 }
