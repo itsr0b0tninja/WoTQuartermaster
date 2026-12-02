@@ -78,17 +78,17 @@ jobs:
         run: |
           $env:PYTHONPATH = "$PWD"
           python tests/compiled_update_smoke.py dist/WoTQuartermaster.exe
-      - name: Compiled upgrade from released A-v0.2.1
+      - name: Compiled upgrade from released A-v0.2.1.1
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $old = Join-Path $env:RUNNER_TEMP 'qm-alpha-0141-baseline'
           $oldsrc = Join-Path $env:RUNNER_TEMP 'qm-alpha-0141-source'
-          gh release download A-v0.2.1 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -D "$old"
+          gh release download A-v0.2.1.1 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -D "$old"
           if ($LASTEXITCODE -ne 0) { throw 'Baseline release unavailable' }
-          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne 'eac92fd78ecda3885bf37dd519fd384ba5ac4979852c99d2dd3df4e138eeda74') { throw 'Baseline hash mismatch' }
-          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" d1f097b31353b57f923bafa1f67c4250e2a957fd
+          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne 'afd58d8ae0d8cd1d86adfd67acf562049968ac22ce0132acc91e9726ec9dbbc8') { throw 'Baseline hash mismatch' }
+          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" a268edf30d58a826b5782e691b567e010a5461cd
           if ($LASTEXITCODE -ne 0) { throw 'Baseline source unavailable' }
           Expand-Archive "$env:RUNNER_TEMP/qm-old-source.zip" "$oldsrc"
           python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc"

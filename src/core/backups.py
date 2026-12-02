@@ -58,6 +58,7 @@ def permitted(name,kind):
     parts=safe_name(name); first=parts[0]
     if name in ('settings.ini',PLAYER):return True
     if name in SIDECARS:return kind=='recovery'
+    if parts[:3]==['database','pending','battle-results'] and parts[-1].endswith(('.tmp','.bak')):return False
     if len(parts)>1 and (first in NORMAL_DIRS or parts[:2]==['database','pending']):return True
     if kind not in ('full','recovery'):return False
     if first in FULL_DIRS and len(parts)>1:
@@ -193,7 +194,7 @@ def inspect_archive(path,cancel=None,extract=None,compatible=False):
         if MANIFEST not in names or z.getinfo(MANIFEST).file_size>MAX_MANIFEST:raise ValueError('Missing or excessive backup manifest')
         m=json.loads(z.read(MANIFEST))
         if not isinstance(m,dict) or set(m)!={'format','schema','kind','created','core','player_schema','files'} or m['format']!=FORMAT or type(m['schema']) is not int or m['schema']!=1 or m['kind'] not in KINDS or not isinstance(m['files'],dict) or type(m['created']) not in (int,float) or not 0<m['created']<=time.time()+300 or type(m['player_schema']) is not int or not isinstance(m['core'],str):raise ValueError('Invalid backup manifest')
-        if compatible and (m['kind']=='recovery' or m['core'] not in (VERSION,'A-v0.1.3','A-v0.1.3.1','A-v0.1.4','A-v0.1.4.1','A-v0.1.5','A-v0.2.0','A-v0.2.1') or m['player_schema']!=SCHEMA):raise ValueError('Backup requires a compatible application; recovery archives are retained for manual salvage')
+        if compatible and (m['kind']=='recovery' or m['core'] not in (VERSION,'A-v0.1.3','A-v0.1.3.1','A-v0.1.4','A-v0.1.4.1','A-v0.1.5','A-v0.2.0','A-v0.2.1','A-v0.2.1.1') or m['player_schema']!=SCHEMA):raise ValueError('Backup requires a compatible application; recovery archives are retained for manual salvage')
         if set(names)!={MANIFEST,*m['files']} or not all(permitted(n,m['kind']) for n in m['files']):raise ValueError('Unexpected backup content')
         for i in infos:
             cancelled(cancel)
