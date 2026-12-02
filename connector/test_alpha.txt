@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.2' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.3' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -97,3 +97,47 @@ try:
     assert r['status']=='partial' and r['data']['LOOT_BOX_status']=='error'
 finally:m.inventory_stock=original
 print('CONNECTOR_HOTFIX_OK')
+
+# Native results are scoped to the personal avatar identity, never current
+# selection or a preceding account. Do not export opponent identities/chat.
+raw={'arenaUniqueID':123,'common':{'bonusType':1,'bots':{},'arenaTypeID':5,'winnerTeam':1},
+     'personal':{'avatar':{'accountDBID':123,'team':1,'chat':'private'},2:{'xp':45,'credits':1000,'damageDealt':123,'autoLoadCost':[20,0],'name':'private'}},
+     'players':{'opponent':'private'}}
+key,aid,data=m.battle_projection(raw)
+assert key==m.account_key(p) and aid=='123' and m.result_mode(data)=='random_pvp'
+assert 'accountDBID' not in data['avatar'] and 'name' not in data['personal']['2']
+assert 'private' not in json.dumps(data)
+raw['common']['bots']={1:'private'}
+assert m.result_mode(m.battle_projection(raw)[2])=='ai_or_mixed'
+raw['common'].pop('bots')
+assert m.result_mode(m.battle_projection(raw)[2])=='random_unverified'
+raw['common']['bonusType']=46
+assert m.result_mode(m.battle_projection(raw)[2])=='ai_or_mixed'
+try:m.battle_projection(raw,owner=456);raise AssertionError('mismatched identity accepted')
+except ValueError:pass
+try:m.battle_projection(raw,arena=999);raise AssertionError('mismatched arena accepted')
+except ValueError:pass
+root=tempfile.mkdtemp()
+try:
+    dest=os.path.join(root,'cache','connector');os.makedirs(dest)
+    cfg=(dest,'eu','a'*32,'2.4.2.1')
+    b=m.BattleCollector(cfg,'b'*32)
+    b.remember(key,'123',1)
+    pending=os.path.join(b.folder(key,'awaiting'),'123.json')
+    assert os.path.isfile(pending)
+    assert b.capture(raw,source='notice')
+    assert not os.path.exists(pending)
+    b.capture(raw,source='posted')
+    folder=b.folder(key,'results')
+    assert len(os.listdir(folder))==1
+    raw['personal'][2]['xp']=67
+    b.capture(raw,source='posted')
+    assert len(os.listdir(folder))==2
+    b.stop()
+    b=m.BattleCollector(cfg,'c'*32)
+    b.capture(raw,source='recovery',expected=key)
+    assert len(os.listdir(folder))==2
+    try:b.capture(raw,expected='d'*24);raise AssertionError('wrong account accepted')
+    except ValueError:pass
+finally:shutil.rmtree(root)
+print('CONNECTOR_BATTLE_INBOX_OK')
