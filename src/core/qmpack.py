@@ -6,7 +6,6 @@ from contextlib import closing
 from pathlib import Path
 from .foundation import atomic_text
 
-MAX_PACK=512*1024*1024
 MAX_BLOCK=4*1024*1024
 MAX_ROWS=8192
 MAX_DECODED=32*1024*1024
@@ -22,7 +21,6 @@ def file_hash(path,cancel=None):
         for chunk in iter(lambda:f.read(1024*1024),b''):
             if cancel and cancel.is_set():raise ValueError('Cancelled')
             size+=len(chunk)
-            if size>MAX_PACK:raise ValueError('Pack exceeds size limit')
             h.update(chunk)
     return h.hexdigest()
 
@@ -194,8 +192,7 @@ class Catalogue:
                 for chunk in iter(lambda:inp.read(1024*1024),b''):
                     if cancel and cancel.is_set():raise ValueError('Cancelled')
                     size+=len(chunk)
-                    if size>MAX_PACK:raise ValueError('Pack exceeds size limit')
-                    h.update(chunk);out.write(chunk)
+                        h.update(chunk);out.write(chunk)
                 out.flush();os.fsync(out.fileno())
             pack=Pack(p);info=pack.validate(cancel);sha=h.hexdigest();dest=self.root/(sha+'.qmpack')
             if self.pack:

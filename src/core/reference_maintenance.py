@@ -1,7 +1,6 @@
 """Read-only, local incremental definition observations; never rewrite historical native facts."""
 from __future__ import annotations
-import gzip, hashlib, json, os, sqlite3, tempfile, time, zipfile
-from collections import defaultdict
+import gzip, hashlib, json, os, shutil, sqlite3, tempfile, time, zipfile
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from .foundation import atomic_text, game_candidate
@@ -16,10 +15,8 @@ INDEX='qm_local_definition'
 COLS=['member','part','sha256','status','format','affected','definition_json_part']
 PREFIXES=('scripts/item_defs/','scripts/arena_defs/','arena_defs/','scripts/vehicle_defs/','scripts/vehicles/')
 MAX_MEMBER=32*1024*1024
-MAX_RUN=512*1024*1024
-MAX_OVERLAY=64*1024*1024
-MAX_MEMBERS=30000
-MAX_STATE=16*1024*1024
+DISK_RESERVE=64*1024*1024
+STAGE_SCHEMA=1
 
 def safe_name(name):
     if not isinstance(name,str) or not name or len(name)>1000 or '\\' in name or ':' in name or '\x00' in name:
@@ -78,17 +75,6 @@ def historical(pack,gate):
     if not result:raise ValueError('No supported historical definitions')
     return result
 
-def overlay(pack,gate):
-    out=defaultdict(list);size=0
-    if SECTION in pack.sections:
-        if pack.sections[SECTION][1]!=COLS or INDEX not in pack.indices or pack.indices[INDEX][1]!=COLS:raise ValueError('Unsupported maintenance overlay')
-        for r in rows(pack,SECTION,gate):
-            if not isinstance(r[0],str) or r[1]!=len(out[r[0]]) or r[3] not in ('changed','added','removed'):raise ValueError('Invalid overlay row')
-            size+=len(canonical(r))
-            if size>MAX_OVERLAY:raise ValueError('Local definition overlay exceeds limit')
-            out[r[0]].append(list(r))
-    return dict(out)
-
 def version_digest(root):
     p=root/'version.xml'
     if stamp(p)[0]>256*1024:raise ValueError('Version file size limit')
@@ -108,7 +94,6 @@ def inventory(root,gate):
     for p in sorted(packages.glob('*.pkg')):
         gate.check();name=safe_name(p.name)
         result[name]=stamp(p)
-        if len(result)>2000:raise ValueError('Package count limit')
     if not result:raise ValueError('No game resource packages')
     # Loose definitions use the same limited directories as the original Collector.
     for prefix in PREFIXES:
@@ -122,15 +107,14 @@ def inventory(root,gate):
                 if p.suffix.lower()!='.xml':continue
                 if not p.resolve().is_relative_to(res.resolve()):raise ValueError('Unsafe loose definition path')
                 name=safe_name(p.relative_to(root).as_posix());result[name]=stamp(p)
-                if len(result)>MAX_MEMBERS:raise ValueError('Source count limit')
     return result
 
 def read_state(path,sha,root):
     try:
-        if path.is_symlink() or path.stat().st_size>MAX_STATE:return {}
+        if path.is_symlink():return {}
         d=json.loads(path.read_text(encoding='utf-8'))
         if not isinstance(d,dict) or d.get('schema')!=SCHEMA or d.get('catalogue')!=sha or d.get('game')!=str(root):return {}
-        if not isinstance(d.get('inventory'),dict) or not isinstance(d.get('members'),dict) or len(d['members'])>MAX_MEMBERS:return {}
+        if not isinstance(d.get('inventory'),dict) or not isinstance(d.get('members'),dict):return {}
         if any(not isinstance(k,str) or not isinstance(v,str) or len(v)!=64 or any(c not in '0123456789abcdef' for c in v) for k,v in d['members'].items()):return {}
         if not isinstance(d.get('history'),list) or len(d['history'])>30 or not isinstance(d.get('summary'),dict):return {}
         if set(d['summary'])!={'game_patch','observed','hashed','decoded','changed','pending','affected'}:return {}
@@ -164,10 +148,9 @@ def write_overlay(path,records,meta,gate):
         c.execute('DELETE FROM retrieval_blocks WHERE name=?',(INDEX,))
         c.execute('DELETE FROM retrieval_sections WHERE name=?',(INDEX,))
         c.execute('INSERT INTO retrieval_sections(name,key_width,columns_json,row_count,sha256) VALUES(?,?,?,?,?)',(INDEX,2,json.dumps(COLS),0,digest(b'')))
-        h=hashlib.sha256();count=0;total=0
+        h=hashlib.sha256();count=0
         for ordinal,rs in enumerate(block_rows(records)):
-            gate.check();raw=canonical(rs);total+=len(raw)
-            if total>MAX_OVERLAY:raise ValueError('Local definition overlay exceeds limit')
+            gate.check();raw=canonical(rs);disk_room(path.parent,len(raw)*4)
             rh=digest(raw);blob=gzip.compress(raw,mtime=0);h.update(raw);count+=len(rs)
             vals=(ordinal,len(rs),'rows',len(raw),rh,rh,blob)
             c.execute('INSERT INTO blocks(section,ordinal,first_key,last_key,row_count,codec,raw_bytes,raw_sha256,row_sha256,payload) VALUES(?,?,?,?,?,?,?,?,?,?)',(ident,ordinal,rs[0][0],rs[-1][0],*vals[1:]))
@@ -177,9 +160,100 @@ def write_overlay(path,records,meta,gate):
         c.execute('INSERT OR REPLACE INTO manifest(key,value) VALUES(?,?)',('local_definition_maintenance',json.dumps(meta,sort_keys=True)))
         gate.check()
 
+def disk_room(path,needed=0):
+    if shutil.disk_usage(path).free < DISK_RESERVE+needed:
+        raise OSError('Insufficient disk space for reference maintenance')
+
+def source_path(root,source):
+    return root/source if source.startswith('res/') else root/'res'/'packages'/source
+
+def member_entries(root,source,gate):
+    """Yield exact historical names, declared sizes, and one open stream at a time."""
+    p=source_path(root,source)
+    if source.startswith('res/'):
+        with p.open('rb') as f:yield source,stamp(p)[0],f
+    else:
+        with zipfile.ZipFile(p) as z:
+            names=set()
+            for info in z.infolist():
+                gate.check()
+                if info.is_dir():continue
+                n=info.filename
+                if n.startswith('res/'):n=n[4:]
+                if not supported(n):continue
+                name=safe_name(source+'/'+safe_name(n))
+                if name in names or (info.external_attr>>16)&0o170000==0o120000:raise ValueError('Unsafe or duplicate definition member')
+                names.add(name)
+                with z.open(info) as f:yield name,info.file_size,f
+
+def fingerprint(stream,size,gate):
+    h=hashlib.sha256();count=0
+    for chunk in iter(lambda:stream.read(1024*1024),b''):
+        gate.check();count+=len(chunk)
+        if count>size:raise ValueError('Source length mismatch')
+        h.update(chunk)
+    if count!=size:raise ValueError('Source length mismatch')
+    return h.hexdigest()
+
+def stage_open(path,identity):
+    """Private scratch DB. Resume only for the exact source and catalogue snapshot."""
+    if path.is_symlink():raise ValueError('Unsafe reference staging path')
+    if path.exists():
+        with closing(sqlite3.connect(path)) as c:
+            try:
+                c.execute('PRAGMA trusted_schema=OFF')
+                saved=c.execute('SELECT identity FROM job').fetchone()
+                valid=saved==(identity,) and c.execute('PRAGMA quick_check').fetchone()==('ok',)
+            except sqlite3.Error:valid=False
+        if not valid:path.unlink()
+    c=sqlite3.connect(path)
+    try:
+        c.execute('PRAGMA trusted_schema=OFF')
+        c.execute('PRAGMA cache_size=-4096')
+        c.execute('PRAGMA temp_store=FILE')
+        c.execute('PRAGMA synchronous=FULL')
+        with c:
+            c.executescript('''
+                CREATE TABLE IF NOT EXISTS job(identity TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS sources(name TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS members(name TEXT PRIMARY KEY,source TEXT NOT NULL,sha TEXT NOT NULL,size INTEGER NOT NULL,hashed INTEGER NOT NULL);
+                CREATE INDEX IF NOT EXISTS member_source ON members(source);
+                CREATE TABLE IF NOT EXISTS done(name TEXT PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS evidence(name TEXT NOT NULL,part INTEGER NOT NULL,row TEXT NOT NULL,PRIMARY KEY(name,part));
+                CREATE TABLE IF NOT EXISTS initialized(flag INTEGER PRIMARY KEY);
+            ''')
+            if not c.execute('SELECT 1 FROM job').fetchone():c.execute('INSERT INTO job VALUES(?)',(identity,))
+        return c
+    except BaseException:c.close();raise
+
+def staged_rows(c):
+    for (row,) in c.execute('SELECT row FROM evidence ORDER BY name,part'):
+        yield json.loads(row)
+
+def add_row(c,row):
+    c.execute('INSERT INTO evidence VALUES(?,?,?)',(row[0],row[1],json.dumps(row,ensure_ascii=True,separators=(',',':'),allow_nan=False)))
+
+def initialize_overlay(c,pack,gate):
+    old={}
+    if SECTION in pack.sections:
+        if pack.sections[SECTION][1]!=COLS or INDEX not in pack.indices or pack.indices[INDEX][1]!=COLS:raise ValueError('Unsupported maintenance overlay')
+        initialized=c.execute('SELECT 1 FROM initialized').fetchone()
+        previous=None;part=0
+        with c:
+            for r in rows(pack,SECTION,gate):
+                if r[0]!=previous:previous=r[0];part=0
+                if not isinstance(r[0],str) or r[1]!=part or r[3] not in ('changed','added','removed'):raise ValueError('Invalid overlay row')
+                if part==0:old[r[0]]=(r[2],r[3],r[5])
+                part+=1
+                if not initialized:add_row(c,r)
+            if not initialized:c.execute('INSERT INTO initialized VALUES(1)')
+    else:
+        with c:c.execute('INSERT OR IGNORE INTO initialized VALUES(1)')
+    return old
+
 class ReferenceMaintenance:
     def __init__(self,catalogue,log):
-        self.catalogue=catalogue;self.log=log;self.path=catalogue.root/'reference-maintenance.json';self.last={'status':'Not checked'}
+        self.catalogue=catalogue;self.log=log;self.path=catalogue.root/'reference-maintenance.json';self.stage=catalogue.root/'.qmpack-reference-progress.sqlite3';self.last={'status':'Not checked'}
     def check(self,game,cancel,current=lambda:True,closed=game_closed):
         def result(status,**kw):
             self.last=dict(status=status,**{k:v for k,v in kw.items() if k!='history'})
@@ -194,105 +268,116 @@ class ReferenceMaintenance:
             if prior and prior.get('version_sha256')==version_hash and prior['inventory']==inv:
                 summary=dict(prior['summary']);summary.update(hashed=0,decoded=0,changed=0)
                 return result('No source changes',**summary,history=prior['history'])
-            base=historical(pack,gate);old=overlay(pack,gate);new={k:v[:] for k,v in old.items()}
-            current_hash={};decoded_count=0;read_count=0;read_bytes=0
-            overlay_bytes=sum(len(canonical(r)) for rs in new.values() for r in rs)
-            def observe(name,raw):
-                nonlocal decoded_count,read_count,read_bytes,overlay_bytes
-                gate.check();read_count+=1;read_bytes+=len(raw)
-                if len(raw)>MAX_MEMBER or read_bytes>MAX_RUN:raise ValueError('Definition read budget exceeded')
-                h=digest(raw);current_hash[name]=h
-                if h==base.get(name):
-                    overlay_bytes-=sum(len(canonical(r)) for r in new.pop(name,[]));return
-                if name in old and old[name][0][2]==h and old[name][0][3]!='removed':return
-                fmt,node=xml_decode(raw)
-                doc=json.dumps(node,ensure_ascii=True,separators=(',',':'),allow_nan=False)
-                if len(doc)>MAX_OVERLAY:raise ValueError('Decoded definition exceeds budget')
-                replacement=[[name,i,h,'changed' if name in base else 'added',fmt,affected(name),doc[pos:pos+128*1024]] for i,pos in enumerate(range(0,len(doc),128*1024))]
-                overlay_bytes+=sum(len(canonical(r)) for r in replacement)-sum(len(canonical(r)) for r in new.get(name,[]))
-                if overlay_bytes>MAX_OVERLAY:raise ValueError('Local definition overlay budget exceeded')
-                new[name]=replacement
-                decoded_count+=1
-            # On a patch change, recheck affected package inventory even if a
-            # pack timestamp happens to match. Same-build unchanged packages
-            # retain their previously SHA-256-verified member inventory.
-            reuse=prior and prior.get('version_sha256')==version_hash
-            for source,st in inv.items():
-                gate.check();prefix=source+'/'
-                if reuse and prior['inventory'].get(source)==st:
-                    if source.startswith('res/'):
-                        keys=[source] if source in prior['members'] else []
-                    else:keys=[n for n in prior['members'] if n.startswith(prefix)]
-                    for n in keys:current_hash[n]=prior['members'][n]
-                    continue
-                if source.startswith('res/'):
-                    p=root/source
-                    if st[0]>MAX_MEMBER:raise ValueError('Loose definition too large')
-                    observe(source,p.read_bytes())
-                    if stamp(p)!=st:raise Deferred('Game files changed during check')
-                else:
-                    p=root/'res'/'packages'/source
-                    with zipfile.ZipFile(p) as z:
-                        if len(z.infolist())>500000:raise ValueError('Package member limit')
-                        names=set()
-                        for info in z.infolist():
-                            if info.is_dir():continue
-                            n=info.filename
-                            if n.startswith('res/'):n=n[4:]
-                            if not supported(n):continue
-                            name=safe_name(prefix+safe_name(n))
-                            if name in names:raise ValueError('Duplicate definition member')
-                            names.add(name)
-                            if len(names)>MAX_MEMBERS or info.file_size>MAX_MEMBER or (info.external_attr>>16)&0o170000==0o120000:raise ValueError('Unsafe definition member')
-                            if read_bytes+info.file_size>MAX_RUN:raise ValueError('Definition read budget exceeded')
-                            observe(name,z.read(info))
-                    if stamp(p)!=st:raise Deferred('Package changed during check')
-                if len(current_hash)>MAX_MEMBERS:raise ValueError('Definition count limit')
-            if not current_hash:raise ValueError('No supported game definitions found')
-            if len(current_hash)>MAX_MEMBERS:raise ValueError('Definition count limit')
-            # Missing previously known definitions are explicit removal
-            # observations, not permission to delete historical native records.
-            for name in set(base)|set(old):
-                if name not in current_hash:
-                    if name not in base:new.pop(name,None)
-                    else:new[name]=[[name,0,'','removed','',affected(name),'']]
-            for n,h in current_hash.items():
-                if n in base and h==base[n]:new.pop(n,None)
-            groups=sorted({g for rs in new.values() for g in rs[0][5].split(',')})
-            meta=dict(game_patch=patch,pending_members=len(new),pending_groups=groups,coverage='XML definition sources only; native and derived data not reconciled')
-            changed=sum(old.get(n)!=new.get(n) for n in set(old)|set(new))
-            summary=dict(game_patch=patch,observed=len(current_hash),hashed=read_count,decoded=decoded_count,changed=changed,pending=len(new),affected=groups)
-            gate.check(force=True)
-            if inventory(root,gate)!=inv or version_digest(root)!=version_hash:raise Deferred('Game files changed during check')
-            if self.catalogue.sha!=old_sha:raise Deferred('Catalogue changed during check')
-            if changed:
-                fd,tmp=tempfile.mkstemp(prefix='.qmpack-reference-',dir=self.catalogue.root);os.close(fd);p=Path(tmp)
-                try:
-                    with pack.path.open('rb') as inp,p.open('wb') as out:
-                        for b in iter(lambda:inp.read(1024*1024),b''):gate.check();out.write(b)
-                    records=(r for n in sorted(new) for r in new[n])
-                    write_overlay(p,records,meta,gate)
+            base=historical(pack,gate)
+            identity=digest(canonical([STAGE_SCHEMA,old_sha,str(root),version_hash,inv]))
+            disk_room(self.catalogue.root)
+            with closing(stage_open(self.stage,identity)) as c:
+                old=initialize_overlay(c,pack,gate)
+                reuse=prior and prior.get('version_sha256')==version_hash
+                previous_by_source={}
+                if reuse:
+                    for n,h in prior['members'].items():
+                        source=n if n.startswith('res/') else n.split('/',1)[0]
+                        previous_by_source.setdefault(source,[]).append((n,source,h,-1,0))
+                # Phase 1: complete the fingerprint inventory before decoding.
+                resumed=c.execute('SELECT count(*) FROM sources').fetchone()[0]
+                self.log.normal('Catalogue','REFERENCE_HASH_START',f'Sources={len(inv)}; resumed sources={resumed}')
+                for source,st in inv.items():
+                    gate.check()
+                    if c.execute('SELECT 1 FROM sources WHERE name=?',(source,)).fetchone():continue
+                    with c:
+                        if reuse and prior['inventory'].get(source)==st:
+                            c.executemany('INSERT INTO members VALUES(?,?,?,?,?)',previous_by_source.get(source,[]))
+                        else:
+                            for name,size,f in member_entries(root,source,gate):
+                                h=fingerprint(f,size,gate)
+                                c.execute('INSERT INTO members VALUES(?,?,?,?,?)',(name,source,h,size,1))
+                        if stamp(source_path(root,source))!=st:raise Deferred('Game files changed during check')
+                        c.execute('INSERT INTO sources VALUES(?)',(source,))
+                    disk_room(self.catalogue.root)
+                current_hash=dict(c.execute('SELECT name,sha FROM members'))
+                if not current_hash:raise ValueError('No supported game definitions found')
+                read_count=c.execute('SELECT count(*) FROM members WHERE hashed=1').fetchone()[0]
+                matched=sum(base.get(n)==h for n,h in current_hash.items())
+                different={n:h for n,h in current_hash.items() if base.get(n)!=h}
+                wanted={n:h for n,h in different.items() if n not in old or old[n][:2]!=(h,'changed' if n in base else 'added')}
+                self.log.normal('Catalogue','REFERENCE_HASH_COMPLETE',f'Observed={len(current_hash)}; exact matches={matched}; changed={sum(n in base for n in different)}; added={sum(n not in base for n in different)}; missing={sum(n not in current_hash for n in base)}; hashed={read_count}')
+                # Reconcile removals and reverted definitions only in scratch.
+                with c:
+                    for n in set(base)|set(old):
+                        gate.check()
+                        if n not in current_hash or base.get(n)==current_hash[n]:
+                            c.execute('DELETE FROM evidence WHERE name=?',(n,))
+                            if n in base and n not in current_hash:add_row(c,[n,0,'','removed','',affected(n),''])
+                # Phase 2: decode one verified file at a time and commit its
+                # chunks durably. A cancelled scan resumes after its last commit.
+                done={n for (n,) in c.execute('SELECT name FROM done')}
+                pending=set(wanted)-done
+                by_source={}
+                for n in pending:
+                    source=n if n.startswith('res/') else n.split('/',1)[0]
+                    by_source.setdefault(source,set()).add(n)
+                for source,names in by_source.items():
+                    gate.check()
+                    for name,size,f in member_entries(root,source,gate):
+                        if name not in names:continue
+                        if size>MAX_MEMBER:raise ValueError('Individual definition exceeds decoder safety limit')
+                        raw=f.read(MAX_MEMBER+1)
+                        if len(raw)!=size or digest(raw)!=wanted[name]:raise Deferred('Definition changed after fingerprint comparison')
+                        fmt,node=xml_decode(raw)
+                        # Iterencode avoids building an additional full JSON string.
+                        encoder=json.JSONEncoder(ensure_ascii=True,separators=(',',':'),allow_nan=False)
+                        with c:
+                            c.execute('DELETE FROM evidence WHERE name=?',(name,))
+                            part=0;buf=''
+                            for token in encoder.iterencode(node):
+                                gate.check()
+                                while token:
+                                    room=128*1024-len(buf);buf+=token[:room];token=token[room:]
+                                    if len(buf)==128*1024:
+                                        disk_room(self.catalogue.root,512*1024)
+                                        add_row(c,[name,part,wanted[name],'changed' if name in base else 'added',fmt,affected(name),buf]);part+=1;buf=''
+                            if buf:add_row(c,[name,part,wanted[name],'changed' if name in base else 'added',fmt,affected(name),buf])
+                            c.execute('INSERT INTO done VALUES(?)',(name,))
+                        del raw,node
+                        names.remove(name)
+                    if names or stamp(source_path(root,source))!=inv[source]:raise Deferred('Source changed during decoding')
+                new={}
+                for (row,) in c.execute('SELECT row FROM evidence WHERE part=0'):
+                    r=json.loads(row);new[r[0]]=(r[2],r[3],r[5])
+                expected=set(different)|{n for n in base if n not in current_hash}
+                if set(new)!=expected or any(new[n][0]!=different[n] for n in different):raise ValueError('Staged definition index mismatch')
+                groups=sorted({g for r in new.values() for g in r[2].split(',')})
+                meta=dict(game_patch=patch,pending_members=len(new),pending_groups=groups,coverage='XML definition sources only; native and derived data not reconciled')
+                changed=sum(old.get(n)!=new.get(n) for n in set(old)|set(new))
+                decoded_count=c.execute('SELECT count(*) FROM done').fetchone()[0]
+                summary=dict(game_patch=patch,observed=len(current_hash),hashed=read_count,decoded=decoded_count,changed=changed,pending=len(new),affected=groups)
+                def fence():
                     gate.check(force=True)
-                    if inventory(root,gate)!=inv or self.catalogue.sha!=old_sha or version_digest(root)!=version_hash:raise Deferred('Source or catalogue changed')
-                    # Catalogue.install validates all checksums and protected
-                    # rules, then atomically activates; cancellation gate stays live.
-                    def before_activate():
-                        gate.check(force=True)
-                        if inventory(root,gate)!=inv or self.catalogue.sha!=old_sha or version_digest(root)!=version_hash:raise Deferred('Source or catalogue changed before activation')
-                    self.catalogue.install(p,gate,before_activate=before_activate)
-                    self.log.normal('Catalogue','REFERENCE_GENERATION_ACTIVATED',f'Changed definitions={changed}; pending reconciliation={len(new)}')
-                finally:p.unlink(missing_ok=True)
-            status='Local definitions refreshed; reconciliation pending' if new else 'Supported definitions match baseline; native data unverified'
-            if not changed and prior:status='No definition changes; reconciliation pending' if new else 'No definition changes; native data unverified'
-            history=(prior.get('history',[])+[dict(time=time.time(),status=status,**summary)])[-30:]
-            state=dict(schema=SCHEMA,catalogue=self.catalogue.sha,game=str(root),version_sha256=version_hash,inventory=inv,members=current_hash,summary=summary,history=history)
-            try:
-                encoded=json.dumps(state,ensure_ascii=True,separators=(',',':'),allow_nan=False)
-                if len(encoded)>MAX_STATE:raise ValueError('Maintenance state limit')
-                atomic_text(self.path,encoded)
-            except (OSError,ValueError):
-                self.log.error('Catalogue','REFERENCE_STATE_FAILED','Reference generation retained; maintenance state could not be saved')
-                return result('Reference evidence retained; history save failed',**summary,history=history)
+                    if inventory(root,gate)!=inv or self.catalogue.sha!=old_sha or version_digest(root)!=version_hash:raise Deferred('Source or catalogue changed before activation')
+                fence()
+                if changed:
+                    disk_room(self.catalogue.root,pack.path.stat().st_size*2)
+                    fd,tmp=tempfile.mkstemp(prefix='.qmpack-reference-',dir=self.catalogue.root);os.close(fd);p=Path(tmp)
+                    try:
+                        with pack.path.open('rb') as inp,p.open('wb') as out:
+                            for b in iter(lambda:inp.read(1024*1024),b''):gate.check();out.write(b)
+                        write_overlay(p,staged_rows(c),meta,gate)
+                        fence();disk_room(self.catalogue.root,p.stat().st_size)
+                        self.catalogue.install(p,gate,before_activate=fence)
+                        self.log.normal('Catalogue','REFERENCE_GENERATION_ACTIVATED',f'Changed definitions={changed}; pending reconciliation={len(new)}')
+                    finally:p.unlink(missing_ok=True)
+                status='Local definitions refreshed; reconciliation pending' if new else 'Supported definitions match baseline; native data unverified'
+                if not changed and prior:status='No definition changes; reconciliation pending' if new else 'No definition changes; native data unverified'
+                history=(prior.get('history',[])+[dict(time=time.time(),status=status,**summary)])[-30:]
+                state=dict(schema=SCHEMA,catalogue=self.catalogue.sha,game=str(root),version_sha256=version_hash,inventory=inv,members=current_hash,summary=summary,history=history)
+                try:
+                    encoded=json.dumps(state,ensure_ascii=True,separators=(',',':'),allow_nan=False)
+                    atomic_text(self.path,encoded)
+                except (OSError,ValueError):
+                    self.log.error('Catalogue','REFERENCE_STATE_FAILED','Reference generation retained; maintenance state could not be saved')
+                    return result('Reference evidence retained; history save failed',**summary,history=history)
+            self.stage.unlink(missing_ok=True)
             self.log.normal('Catalogue','REFERENCE_CHECK_COMPLETE',f'Hashed={read_count}; decoded={decoded_count}; changed={changed}; pending={len(new)}')
             return result(status,**summary,history=history)
         except Deferred:
