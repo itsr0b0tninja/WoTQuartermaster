@@ -1,64 +1,54 @@
-name: Alpha Windows test and build
+name: Publish tested Alpha acceptance release
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
 permissions:
-  contents: read
+  contents: write
+  actions: read
 jobs:
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 25
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
     env:
-      QT_QPA_PLATFORM: offscreen
+      GH_${{ github.token }}: TOKEN
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - name: Install dependencies
+          fetch-depth: 0
+      - name: Download exact previously verified Windows artifact
+        shell: bash
         run: |
-          python -m pip install -r requirements-alpha.txt "pyinstaller>=6.11,<7"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m pip freeze > resolved-build-dependencies.txt
-      - name: Run cumulative regression tests
-        run: python -m unittest discover -s tests -v
-      - name: Native Windows window-state regression
-        env:
-          QT_QPA_PLATFORM: windows
-        run: python -m unittest discover -s tests -p test_window_state.py -v
-      - name: Source GUI startup and navigation
-        shell: pwsh
+          set -euo pipefail
+          gh api repos/itsr0b0tninja/WoTQuartermaster/actions/jobs/143243084265 --jq '.conclusion' | grep -Fx success
+          gh api repos/itsr0b0tninja/WoTQuartermaster/actions/artifacts/15572479743 --jq '.digest' | grep -Fx sha256:01a30ce6defdc59d24da5ea7104090dc28c7d5a00756f3484a585c760b1bd8d5
+          gh run download 46817613980 --repo itsr0b0tninja/WoTQuartermaster --name WoTQuartermaster-alpha-test-build --dir dist
+      - name: Publish verified acceptance release and advertise update
+        shell: bash
         run: |
-          $root = Join-Path $env:RUNNER_TEMP "qm-source-$([guid]::NewGuid())"
-          python alpha_main.py --root "$root" --smoke-test
-          if ($LASTEXITCODE -ne 0) { throw 'Source smoke test failed' }
-          if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Source lifecycle failed' }
-          if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Source navigation marker missing' }
-          if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial source backup missing' }
-      - name: Compile portable executable
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster alpha_main.py
-      - name: Compiled startup and navigation
-        shell: pwsh
-        run: |
-          $root = Join-Path $env:RUNNER_TEMP "qm-compiled-$([guid]::NewGuid())"
-          $proc = Start-Process -FilePath "$PWD/dist/WoTQuartermaster.exe" -ArgumentList @('--root', ('"' + $root + '"'), '--smoke-test') -PassThru
-          if (!$proc.WaitForExit(120000)) { Stop-Process -Id $proc.Id -Force; throw 'Executable startup timed out' }
-          if ($proc.ExitCode -ne 0) { throw "Executable smoke failed: $($proc.ExitCode)" }
-          if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Compiled lifecycle failed' }
-          if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Compiled navigation marker missing' }
-          if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial compiled backup missing' }
-          $hash = (Get-FileHash -Algorithm SHA256 dist/WoTQuartermaster.exe).Hash.ToLower()
-          "$hash  WoTQuartermaster.exe" | Set-Content -Encoding ascii dist/WoTQuartermaster.exe.sha256
-          Copy-Item resolved-build-dependencies.txt dist/
-      - name: Compiled updater helper and automatic restart
-        shell: pwsh
-        run: |
-          $env:PYTHONPATH = "$PWD"
-          python tests/compiled_update_smoke.py dist/WoTQuartermaster.exe
-      - uses: actions/upload-artifact@v4
-        with:
-          name: WoTQuartermaster-alpha-test-build
-          path: |
-            dist/WoTQuartermaster.exe
-            dist/WoTQuartermaster.exe.sha256
-            dist/resolved-build-dependencies.txt
-          if-no-files-found: error
+          set -euo pipefail
+          tag='A-v0.1.4.1'
+          git fetch origin main
+          git diff --exit-code c0924007415d301429ce7e9973c84f07d785d9fd origin/main -- . ':!.github/workflows/alpha-windows-build.yml'
+          git checkout -B main origin/main
+          grep -Fx "VERSION = '$tag'" src/core/foundation.py
+          (cd dist && tr -d '\r' < WoTQuartermaster.exe.sha256 | sha256sum -c -)
+          test "$(jq '.components|length' components.json)" = 0
+          if gh release view "$tag" --repo itsr0b0tninja/WoTQuartermaster >/dev/null 2>&1; then echo 'Release already exists; refusing overwrite'; exit 1; fi
+          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 --repo itsr0b0tninja/WoTQuartermaster --target c0924007415d301429ce7e9973c84f07d785d9fd --title "$tag — updater acceptance test" --notes 'Minimal version increment for testing automatic download, installation and restart from A-v0.1.4. No game database or private data included.' --prerelease --latest=false
+          mkdir -p "$RUNNER_TEMP/verified-release"
+          gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern WoTQuartermaster.exe --dir "$RUNNER_TEMP/verified-release"
+          cmp dist/WoTQuartermaster.exe "$RUNNER_TEMP/verified-release/WoTQuartermaster.exe"
+          hash="$(sha256sum dist/WoTQuartermaster.exe | cut -d' ' -f1)"
+          size="$(stat -c '%s' dist/WoTQuartermaster.exe)"
+          jq -n --arg v "$tag" --arg sha "$hash" --argjson size "$size" --arg url "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/$tag/WoTQuartermaster.exe" '{schema:2,components:{desktop:{version:$v,asset:"WoTQuartermaster.exe",release:$v,url:$url,size:$size,sha256:$sha,min_core:"A-v0.1.4",max_core:"A-v0.1.4.1",player_schema:1,notes:"Automatic updater acceptance test. No gameplay changes or game database downloads."}}}' > components.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git show ef712e2129e7562a98ae434b0c33e56c2f446f24:.github/workflows/alpha-windows-build.yml > .github/workflows/alpha-windows-build.yml
+          git add components.json .github/workflows/alpha-windows-build.yml
+          git commit -m 'Advertise verified A-v0.1.4.1 release'
+          git push origin HEAD:main
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          echo "VERIFIED_RELEASE_PUBLISHED $tag $hash $size"
