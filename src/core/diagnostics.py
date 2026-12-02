@@ -236,7 +236,7 @@ class Diagnostics:
         op=uuid4().hex; self.normal('Core','PROBLEM_MARKER',clean(description or 'Problem marked'),operation=op,force=True)
         return self.export('Problem-'+op[:12]+'.txt')
     def report(self, records=None, health=None):
-        lines=[f'WoTQuartermaster {VERSION} diagnostic report',f'OS: {platform.system()} {platform.release()} ({platform.machine()})',f'Python: {platform.python_version()}',f'Logical CPUs: {os.cpu_count()}',f'Mode: {self.mode}',f'Log write failures: {self.failures}; dropped: {self.dropped}', 'Local player database and reference catalogue foundations; live Connector not installed in this version.']
+        lines=[f'WoTQuartermaster {VERSION} diagnostic report',f'OS: {platform.system()} {platform.release()} ({platform.machine()})',f'Python: {platform.python_version()}',f'Logical CPUs: {os.cpu_count()}',f'Mode: {self.mode}',f'Log write failures: {self.failures}; dropped: {self.dropped}', 'Local player database and reference catalogue; read-only Connector connection status is recorded in diagnostic events.']
         if health: lines.append('Health: '+clean(health))
         selected=self.records() if records is None else list(records)
         lines.append('Latest entries (maximum 1,000):')

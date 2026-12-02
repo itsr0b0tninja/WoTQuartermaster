@@ -26,7 +26,7 @@ class Foundations(unittest.TestCase):
     def test_rotation_and_retention(self):
         l=self.log(max_bytes=850,total_bytes=2550);[l.debug('Core','ENTRY',str(i)+' x'*40) for i in range(40)];self.assertTrue(l.close());files=list((l.root/'archive').glob('*.log'))+[l.path];self.assertGreater(len(files),1);self.assertLessEqual(sum(p.stat().st_size for p in files),2550);self.assertTrue(all(p.stat().st_size<=850 for p in files));self.assertTrue(l.read_history())
     def test_sanitise_and_report(self):
-        l=self.log();l.error('Core','ERROR',r'password=abc C:\Users\Example\secret.txt');l.debug('Core','DEBUG','test',context={'account_alias':'Account A','player_name':'private'});report=l.report();self.assertNotIn('abc',report);self.assertNotIn('Example',report);self.assertNotIn('private',report);p=l.problem('example marker');self.assertIn('PROBLEM_MARKER',p.read_text());self.assertNotIn('token123',clean('Authorization: Bearer token123'))
+        l=self.log();l.error('Core','ERROR',r'password=QM-test-secret-7Z9 C:\Users\Example\secret.txt');l.debug('Core','DEBUG','test',context={'account_alias':'Account A','player_name':'private'});report=l.report();self.assertNotIn('QM-test-secret-7Z9',report);self.assertIn('password=[redacted]',report);self.assertNotIn('Example',report);self.assertNotIn('private',report);p=l.problem('example marker');self.assertIn('PROBLEM_MARKER',p.read_text());self.assertNotIn('token123',clean('Authorization: Bearer token123'))
     def test_exception_and_crash(self):
         l=self.log();
         try:raise RuntimeError('sample crash')
