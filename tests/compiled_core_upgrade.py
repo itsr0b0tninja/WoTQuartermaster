@@ -1,7 +1,8 @@
 """Verify actual A-v0.2.3.1 helper updating to separately compiled A-v0.2.3.2.
 Synthetic catalogue and account; no private data, no game files.
 """
-import json,shutil,subprocess,sys,tempfile,threading
+import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 old_exe,new_exe,old_source=(Path(a).resolve() for a in sys.argv[1:4])
@@ -11,7 +12,7 @@ from src.core.foundation import Paths,VERSION,Settings
 from src.core.database import PlayerDB
 from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
-from src.core.qmpack import Catalogue
+from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
 assert VERSION=='A-v0.2.3.1'
 NEXT='A-v0.2.3.2'
@@ -20,9 +21,20 @@ def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
     shutil.copy2(old_exe,root/u.EXE)
     db=PlayerDB(root);a=db.activate('eu','synthetic','ci');db.add_battles(a,[('test',{'xp':3})]);db.write(a,db.revision(a),[('finance','credits',123456,'verified'),('crew','roster',{'11':{'skills':['recon']}},'verified')])
-    cat=Catalogue(root);pack=root.parent/'synthetic.qmpack';fixture(pack);cat.install(pack)
+    cat=Catalogue(root);pack=root.parent/'synthetic.qmpack';fixture(pack)
+    name='scripts/item_defs/vehicles/usa/TestTank.xml';old=b'<root><speed>40</speed></root>';new=b'<root><speed>45</speed></root>'
+    cols=['id','member','sha256','status'];raw=canonical([[1,'scripts.pkg/'+name,digest(old),'plain_xml']]);h=digest(raw)
+    with closing(sqlite3.connect(pack)) as c,c:
+        c.execute('INSERT INTO sections VALUES(?,?,?,?,?,?)',(2,'file_sources',json.dumps(cols),'["id"]',1,h))
+        c.execute('INSERT INTO blocks VALUES(?,?,?,?,?,?,?,?,?,?,?)',(2,2,0,1,1,1,'rows',len(raw),h,h,gzip.compress(raw)))
+        for table in ('qm_reference_rules','qm_reference_manifest'):
+            for op in ('INSERT','UPDATE','DELETE'):
+                c.execute(f"CREATE TRIGGER protect_{table}_{op.lower()} BEFORE {op} ON {table} BEGIN SELECT RAISE(ABORT,'reference rules require reviewed versioned replacement'); END")
+    cat.install(pack)
+    game=root.parent/'game';(game/'res'/'packages').mkdir(parents=True);(game/'WorldOfTanks.exe').write_bytes(b'fixture');(game/'version.xml').write_text('<root><version>2.4.2.1</version></root>')
+    with zipfile.ZipFile(game/'res'/'packages'/'scripts.pkg','w') as z:z.writestr(name,new)
     original_digest=cat.sha
-    Settings(root).update(safe_modules='yes',update_checks='no',game_path='')
+    Settings(root).update(safe_modules='yes',update_checks='no',game_path=str(game),reference_auto='yes')
     log=Diagnostics(root/'logs')
     try:
         backups=Backups(root,db,log,cat)
@@ -31,6 +43,8 @@ def main():
         with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(new_exe,dest)):
             token=u.prepare(root,backups,manifest,['desktop'],threading.Event())
         tx=u.transaction(root,token)
+        obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed')
+        unfinished=u.transaction(root,'2'*32);shutil.copytree(tx,unfinished)
         u.save_json(root/'updates'/'active.json',{'token':token})
     finally:log.close()
     try:
@@ -44,7 +58,18 @@ def main():
         a=restored.activate('eu','synthetic','ci-readback')
         assert restored.read(a,'finance','credits')['value']==123456
         assert restored.read(a,'crew','roster')['value']=={'11':{'skills':['recon']}}
-        reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha==original_digest
+        # Wait for maintenance only after the helper has committed and released its lock.
+        deadline=time.monotonic()+90
+        while time.monotonic()<deadline:
+            content=(root/'logs'/'quartermaster.log').read_text(encoding='utf-8',errors='replace')
+            if 'REFERENCE_CHECK_COMPLETE' in content and 'STAGING_CLEANUP' in content:break
+            time.sleep(.2)
+        assert 'HEALTH_CONFIRMED' in content and 'REFERENCE_CHECK_COMPLETE' in content and 'STAGING_CLEANUP' in content,content[-12000:]
+        assert content.index('HEALTH_CONFIRMED')<content.index('REFERENCE_HASH_START')
+        reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
+        assert reopened.pack.lookup('qm_local_definition',['scripts.pkg/'+name])[0]['sha256']==digest(new)
+        assert reopened.pack.rule('rule')['value']=={'example':True}
+        assert not obsolete.exists() and unfinished.exists() and tx.exists()
         assert Settings(root).flag('safe_modules')
         assert not Settings(root).flag('update_checks')
         assert u.read_json(root/'updates'/'previous.json')['token']==token

@@ -96,6 +96,7 @@ class UpdatePage:
                     self.log.normal('Updater','INSTALL_HANDOFF','Approved transaction handed to updater')
                     self.close();return
             except Exception as e:
+                if self.update_action=='Cleaning old update files':self.staging_cleanup_pending=False
                 self.update_status.setText('Update deferred: '+str(e));self.log.error('Updater','UPDATE_DEFERRED','Update operation failed; installed files retained',exception=e)
             if self.update_action!='Cleaning old update files':self.update_next=time.monotonic()+3600
             else:self.staging_cleanup_next=time.monotonic()+5
