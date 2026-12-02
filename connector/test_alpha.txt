@@ -200,6 +200,8 @@ try:
     dest=os.path.join(root,'cache','connector');os.makedirs(dest)
     cfg=(dest,'eu','a'*32,'2.4.2.1')
     b=m.BattleCollector(cfg,'d'*32);b.account=key
+    replay=types.ModuleType('BattleReplay');replay.g_replayCtrl=X();replay.g_replayCtrl.isPlaying=False
+    sys.modules['BattleReplay']=replay
     now=m.time.time();b.remember(key,'123',now-60)
     path=os.path.join(b.folder(key,'awaiting'),'123.json')
     with open(path) as f:pending=json.load(f)
