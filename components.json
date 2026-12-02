@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.1.5",
+      "version": "A-v0.2.0",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.1.5",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.1.5/WoTQuartermaster.exe",
-      "size": 51812117,
-      "sha256": "db0d7c6efc6d01b2159a48db596998b9756741f735a10d692ffa8f40edcf5ce7",
-      "min_core": "A-v0.1.4.1",
-      "max_core": "A-v0.1.5",
+      "release": "A-v0.2.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.0/WoTQuartermaster.exe",
+      "size": 51937387,
+      "sha256": "a6381393e7f60117f8cf0c1646e309e19d6caca05f53a7edd7bb07f6c8868c1d",
+      "min_core": "A-v0.1.5",
+      "max_core": "A-v0.2.0",
       "player_schema": 1,
-      "notes": "Final foundation integration and stability."
+      "notes": "Read-only Connector and basic account/garage synchronisation."
     }
   }
 }
