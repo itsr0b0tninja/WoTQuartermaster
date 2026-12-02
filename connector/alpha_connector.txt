@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.4'
+VERSION = '0.1.5'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -638,7 +638,7 @@ class BattleCollector(object):
         self.base=os.path.join(os.path.dirname(os.path.dirname(dest)),'database','pending','battle-results',region)
         self.active=True;self.hooks={};self.account=None;self.next_recovery=0;self.inflight=None
         self.cursor=0;self.events=0;self.saved=0;self.recovered=0;self.last_error=None;self.errors=0;self.bind_errors={}
-        self.recovery=dict(requests=0,success=0,native_failure=0,timeout=0,discard=0,projection_error=0,request_error=0,exhausted=0,expired=0,rearmed=0,last=None,code=None)
+        self.recovery=dict(requests=0,success=0,native_failure=0,timeout=0,discard=0,projection_error=0,request_error=0,exhausted=0,expired=0,rearmed=0,notification_seen=0,cache_success=0,last=None,code=None)
     def folder(self,account,kind):
         if not re.match(r'^[a-f0-9]{24}\Z',account):raise ValueError('Invalid battle account')
         path=os.path.join(self.base,account,kind)
@@ -670,6 +670,13 @@ class BattleCollector(object):
         except Exception as exc:
             if self.bind_errors.get('service')!=type(exc).__name__:self.fail(exc)
             self.bind_errors['service']=type(exc).__name__
+        try:
+            from messenger.proto.events import g_messengerEvents
+            self.hook('completion',g_messengerEvents.serviceChannel.onServerMessageReceived,self.completion)
+            self.bind_errors.pop('completion',None)
+        except Exception as exc:
+            if self.bind_errors.get('completion')!=type(exc).__name__:self.fail(exc)
+            self.bind_errors['completion']=type(exc).__name__
     def hook(self,name,event,cb):
         old=self.hooks.get(name)
         if old and old[0] is event:return
@@ -739,6 +746,45 @@ class BattleCollector(object):
             self.capture(getattr(result,'results',result),reusable.arenaUniqueID,
                          reusable.personal.avatar.accountDBID,'posted')
         except Exception as exc:self.fail(exc)
+    def completion(self,clientID,formatted,settings):
+        # ServiceChannelListener receives this exact formatted server event.
+        # Only the native battle-results button plus saved arena ID is a hint.
+        # Do not copy message text, other payloads or notification identifiers.
+        if not self.active:return
+        try:
+            if battle_replay() or not isinstance(formatted,dict):return
+            buttons=formatted.get('buttonsLayout')
+            if not isinstance(buttons,(tuple,list)) or not any(isinstance(x,dict) and x.get('action')=='showBattleResults' for x in buttons[:32]):return
+            from helpers import isPlayerAccount
+            if not isPlayerAccount():return
+            account=account_key(BigWorld.player())
+            if self.account is not None and self.account!=account:return
+            aid=battle_id(formatted.get('savedData'))
+            path=os.path.join(self.folder(account,'awaiting'),aid+'.json')
+            if not os.path.isfile(path) or os.path.islink(path) or os.path.getsize(path)>8192:return
+            with open(path,'rb') as stream:p=json.loads(stream.read(8193))
+            now=time.time()
+            if p['schema']!=1 or p['account']!=account or p['region']!=self.cfg[1] or battle_id(p['battle_id'])!=aid or not re.match(r'^[a-f0-9]{32}\Z',p['installation']):return
+            if not 0<=now-p['started_at']<=7*86400 or p.get('notification_seen'):return
+            p['notification_seen']=True
+            p['next_at']=min(p['next_at'],now)
+            atomic_write(path,p,durable=True)
+            self.recovery_event('notification_seen')
+        except Exception as exc:self.fail(exc)
+    def cached(self,account,aid):
+        # Reopening a posted native result need not emit onResultPosted again.
+        # Check the exact pending arena only; no UI calls or full history scan.
+        from helpers import dependency
+        from skeletons.gui.battle_results import IBattleResultsService
+        svc=dependency.instance(IBattleResultsService)
+        if svc is None or not svc.areResultsPosted(int(aid)):return False
+        ctrl=svc.getStatsCtrl(int(aid))
+        if ctrl is None:return False
+        result=ctrl.getResults()
+        if result is None:return False
+        reusable=result.reusable
+        if battle_id(reusable.arenaUniqueID)!=aid:raise ValueError('Cached result arena mismatch')
+        return self.capture(result.results,aid,reusable.personal.avatar.accountDBID,'recovery',expected=account)
     def recovery_event(self,name,code=None):
         # No account identifier, arena ID or result payload in diagnostics.
         self.recovery[name]+=1
@@ -789,16 +835,28 @@ class BattleCollector(object):
                     p['retry_version']=VERSION;p['next_at']=now
                     p.pop('recovery_end',None)
                     atomic_write(path,p,durable=True);self.recovery_event('rearmed')
-                if attempts>=BATTLE_RETRY_MAX:
-                    if p.get('recovery_end')!='exhausted':
-                        p['recovery_end']='exhausted';atomic_write(path,p,durable=True);self.recovery_event('exhausted')
-                    continue
-                if now<p['next_at']:continue
                 from helpers import isPlayerAccount
                 player=BigWorld.player()
                 if not isPlayerAccount() or account_key(player)!=account:
                     self.recovery_event('discard');return
-                p['attempts']=attempts+1;p['next_at']=now+min(900,30*2**attempts)
+                # Cache inspection does not issue a native network request.
+                # Try before exhaustion/backoff so native UI cache can recover old markers.
+                try:
+                    if self.cached(account,aid):
+                        self.recovered+=1;self.recovery_event('cache_success');self.recovery_event('success')
+                        continue
+                except (ImportError,AttributeError):
+                    pass # Older/missing native controller; keep ordinary recovery working.
+                except Exception as exc:
+                    self.recovery_event('projection_error');self.fail(exc)
+                notification_due=p.get('notification_seen') is True and p.get('notification_attempted') is not True
+                if attempts>=BATTLE_RETRY_MAX and not notification_due:
+                    if p.get('recovery_end')!='exhausted':
+                        p['recovery_end']='exhausted';atomic_write(path,p,durable=True);self.recovery_event('exhausted')
+                    continue
+                if now<p['next_at']:continue
+                if notification_due:p['notification_attempted']=True
+                p['attempts']=attempts+1;p['next_at']=now+min(900,30*2**min(attempts,BATTLE_RETRY_MAX))
                 atomic_write(path,p,durable=True)
                 ticket=(account,aid,now)
                 self.inflight=ticket

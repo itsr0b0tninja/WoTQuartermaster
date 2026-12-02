@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.4' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.5' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -193,3 +193,49 @@ try:
     with open(path) as f:assert json.load(f)['recovery_end']=='exhausted'
 finally:shutil.rmtree(root)
 print('CONNECTOR_DELAYED_RECOVERY_OK')
+
+# Native formatted notification and posted-result controller fallback.
+root=tempfile.mkdtemp()
+try:
+    dest=os.path.join(root,'cache','connector');os.makedirs(dest)
+    cfg=(dest,'eu','a'*32,'2.4.2.1')
+    b=m.BattleCollector(cfg,'d'*32);b.account=key
+    now=m.time.time();b.remember(key,'123',now-60)
+    path=os.path.join(b.folder(key,'awaiting'),'123.json')
+    with open(path) as f:pending=json.load(f)
+    pending['attempts']=m.BATTLE_RETRY_MAX;pending['next_at']=now+900
+    m.atomic_write(path,pending,durable=True)
+    b.completion(1,{'savedData':123,'buttonsLayout':[{'action':'unrelated'}]},None)
+    b.completion(2,{'savedData':456,'buttonsLayout':[{'action':'showBattleResults'}]},None)
+    assert b.recovery['notification_seen']==0
+    b.completion(3,{'savedData':123,'buttonsLayout':[{'action':'showBattleResults'}]},None)
+    b.completion(4,{'savedData':123,'buttonsLayout':[{'action':'showBattleResults'}]},None)
+    assert b.recovery['notification_seen']==1
+    b.recover(key,now+1)
+    assert len(callbacks)==1
+    callbacks.pop()(-10,None)
+    b.stop();b=m.BattleCollector(cfg,'e'*32)
+    b.recover(key,now+1000)
+    assert not callbacks
+    # Native cached result recovers despite exhausted retry budget.
+    mod=types.ModuleType('skeletons.gui.battle_results')
+    mod.IBattleResultsService=object
+    sys.modules['skeletons']=types.ModuleType('skeletons')
+    sys.modules['skeletons.gui']=types.ModuleType('skeletons.gui')
+    sys.modules['skeletons.gui.battle_results']=mod
+    result=X();result.results=raw;result.reusable=X();result.reusable.arenaUniqueID=123
+    result.reusable.personal=X();result.reusable.personal.avatar=X()
+    result.reusable.personal.avatar.accountDBID=456
+    ctrl=X();ctrl.getResults=lambda:result
+    svc=X();svc.areResultsPosted=lambda aid:aid==123;svc.getStatsCtrl=lambda aid:ctrl
+    h.dependency=X();h.dependency.instance=lambda interface:svc
+    b.recover(key,now+1030)
+    assert b.recovered==0 and b.recovery['projection_error']==1
+    result.reusable.personal.avatar.accountDBID=123
+    b.recover(key,now+1060)
+    assert b.recovered==1 and b.recovery['cache_success']==1 and not callbacks
+    assert len(os.listdir(b.folder(key,'results')))==1
+    b.recover(key,now+1090)
+    assert b.recovered==1
+finally:shutil.rmtree(root)
+print('CONNECTOR_NOTIFICATION_RECOVERY_OK')

@@ -111,11 +111,12 @@ class BattleInbox:
         problem=None;imported=0;revised=0;duplicates=0;rejected=0
         try:
             if health is not None:
-                if type(health) is not dict or set(health)-{'hooks','events','saved','recovered','errors','last_error','recovery'} or not {'hooks','events','saved','recovered','errors','last_error'}<=set(health) or type(health['hooks']) is not list or len(health['hooks'])>3 or not all(x in ('notice','posted','arena') for x in health['hooks']) or any(type(health[k]) is not int or health[k]<0 for k in ('events','saved','recovered','errors')) or (health['last_error'] is not None and (not isinstance(health['last_error'],str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,63}',health['last_error']))):
+                if type(health) is not dict or set(health)-{'hooks','events','saved','recovered','errors','last_error','recovery'} or not {'hooks','events','saved','recovered','errors','last_error'}<=set(health) or type(health['hooks']) is not list or len(health['hooks'])>4 or not all(x in ('notice','posted','arena','completion') for x in health['hooks']) or any(type(health[k]) is not int or health[k]<0 for k in ('events','saved','recovered','errors')) or (health['last_error'] is not None and (not isinstance(health['last_error'],str) or not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]{0,63}',health['last_error']))):
                     raise ValueError('Invalid battle hook diagnostics')
                 recovery=health.get('recovery')
                 if recovery is not None:
                     keys={'requests','success','native_failure','timeout','discard','projection_error','request_error','exhausted','expired','rearmed'}
+                    if type(recovery) is dict and {'notification_seen','cache_success'}<=set(recovery):keys|={'notification_seen','cache_success'}
                     if type(recovery) is not dict or set(recovery)!=keys|{'last','code'} or any(type(recovery[k]) is not int or recovery[k]<0 for k in keys) or (recovery['last'] is not None and (not isinstance(recovery['last'],str) or recovery['last'] not in keys)) or (recovery['code'] is not None and (type(recovery['code']) is not int or not -2**31<=recovery['code']<2**31)):
                         raise ValueError('Invalid recovery diagnostics')
                     if self.health is None or recovery!=self.health.get('recovery'):
