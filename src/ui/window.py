@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabe
 from ..core.foundation import VERSION,MODES,detect_game,game_candidate,atomic_text
 from ..core.database import DataServices
 from ..core.backups import Backups,inspect_archive,INTERVAL
+from .update_page import UpdatePage
 from ..core.modules import Runtime,ModuleStore,Package,EXAMPLE,OFFICIAL,read_limited,ModuleUnavailable
 
 GROUPS=(('',('Overview','General Settings')),('PLAYER',('Garage','Crew','Depot','Research')),('ADVISORS',('Playstyles','Performance','Finance','Progression','Configuration','Tactics')),('BATTLE',('Map atlas','Battle')),('SYSTEM',('Data Manager','Modules','Settings','Updates')))
@@ -23,7 +24,7 @@ def label(text, name=None):
     if name:l.setObjectName(name)
     return l
 
-class Window(QMainWindow):
+class Window(QMainWindow,UpdatePage):
     def __init__(self, paths, settings, log, tasks, events, health, runtime=None):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
@@ -46,6 +47,7 @@ class Window(QMainWindow):
                 elif name=='Settings': self.app_settings(pl)
                 elif name=='Data Manager': self.data_manager(pl)
                 elif name=='Modules': self.modules_page(pl)
+                elif name=='Updates': self.updates_page(pl)
                 elif name in self.runtime.pages: pass
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
         extensions=[name for name in self.runtime.pages if name not in self.pages]
@@ -128,6 +130,7 @@ class Window(QMainWindow):
             except Exception as exc:details.append(title+': '+str(exc))
         self.module_details.setPlainText('\n'.join(details) if mid else 'No installed modules. Install the bundled example to test the engine.')
     def module_action(self,fn):
+        if self.update_job is not None or self.update_shutdown:self.statusBar().showMessage('Update maintenance in progress',4000);return
         if self.backup_job is not None and self.backup_action=='Backup Everything':
             self.statusBar().showMessage('Full backup in progress; retry module change afterwards',4000);return
         try:
@@ -200,7 +203,7 @@ class Window(QMainWindow):
     def app_settings(self,l):
         l.addWidget(label('World of Tanks installation (optional)')); row=QHBoxLayout(); self.game=QLineEdit(self.settings.values['game_path']); row.addWidget(self.game); browse=QPushButton('Browse…'); row.addWidget(browse); browse.clicked.connect(self.browse); l.addLayout(row)
         self.checks={}
-        for key,title,available in [('remember_window','Remember window size and position',True),('always_on_top','Always on top',True),('auto_switch','Follow game state (A-v0.2.x)',False),('follow_vehicle','Follow selected vehicle (A-v0.2.x)',False),('update_checks','Automatic update checks (A-v0.1.4)',False)]:
+        for key,title,available in [('remember_window','Remember window size and position',True),('always_on_top','Always on top',True),('auto_switch','Follow game state (A-v0.2.x)',False),('follow_vehicle','Follow selected vehicle (A-v0.2.x)',False),('update_checks','Automatically check for updates (hourly)',True)]:
             c=QCheckBox(title); c.setChecked(self.settings.flag(key)); c.setEnabled(available); self.checks[key]=c; l.addWidget(c)
         l.addWidget(label('Logging mode')); self.mode=QComboBox(); self.mode.addItems(MODES); self.mode.setCurrentText(self.log.mode); self.mode.currentTextChanged.connect(self.change_mode); l.addWidget(self.mode)
         save=QPushButton('Save application settings'); save.clicked.connect(self.save_settings); l.addWidget(save); l.addStretch()
@@ -232,6 +235,7 @@ class Window(QMainWindow):
         b=QPushButton('Check database integrity');b.clicked.connect(lambda:self.db_start('Check player database',self.data.check_player));dl.addWidget(b);self.db_buttons.append(b)
         self.db_status=label('Local files only. No live account data collected.','muted');dl.addWidget(self.db_status);dl.addStretch()
     def db_start(self,title,fn):
+        if self.update_job is not None or self.update_shutdown:return
         if self.db_job is not None:return
         if self.backup_job is not None and self.backup_action=='Backup Everything':self.db_status.setText('Full backup in progress; retry later.');return
         try:
@@ -289,6 +293,7 @@ class Window(QMainWindow):
         if not latest:return 'No verified backup'
         return ('Overdue' if self.backups.due(self.backup_rows) else 'Protected')+' · '+datetime.fromtimestamp(latest).strftime('%Y-%m-%d %H:%M')
     def backup_start(self,title,fn):
+        if self.update_job is not None or self.update_shutdown:return
         if self.backup_job is not None:return
         try:
             self.backup_action=title
@@ -468,7 +473,7 @@ class Window(QMainWindow):
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups()
+        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates()
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
@@ -521,6 +526,8 @@ class Window(QMainWindow):
         QTimer.singleShot(0,self,lambda:self.log_window_state('WINDOW_STATE_RESTORED',maximized))
         QTimer.singleShot(500,self,lambda:self.log_window_state('WINDOW_STATE_SETTLED',maximized) if self.isVisible() else None)
     def closeEvent(self,event):
+        if self.update_job is not None and not self.update_shutdown:
+            self.cancel_update();event.ignore();return
         if self.backup_job is not None and self.backup_action=='Stage restore' and not self.backup_job.done():
             QMessageBox.information(self,'Verification in progress','Wait for restore verification to finish before closing.');event.ignore();return
         try:

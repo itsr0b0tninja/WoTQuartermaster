@@ -78,7 +78,7 @@ class Package:
     digest: str
 
     @classmethod
-    def parse(cls, raw):
+    def parse(cls, raw, core=None):
         if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_BYTES:
             raise ValueError('Invalid module size')
         data = parse_json(raw)
@@ -89,7 +89,7 @@ class Package:
         if not valid_id(mid) or not isinstance(name,str) or not 1 <= len(name) <= 80 or not name.isprintable():
             raise ValueError('Invalid module identity')
         version(data['version']); lo=version(data['min_core']); hi=version(data['max_core'])
-        if not lo <= version(MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
+        if not lo <= version(core or MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1','A-v0.1.4') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
             raise ValueError('Incompatible core version')
         deps=data['dependencies']
         if not isinstance(deps,dict) or len(deps)>MAX_MODULES or any(not valid_id(k) for k in deps):
@@ -102,7 +102,7 @@ class Package:
         return cls(mid,name,data['version'],data['min_core'],data['max_core'],deps,source,raw,hashlib.sha256(raw).hexdigest())
 
 
-def make_package(mid, name, source, *, release='0.1.0', dependencies=None, min_core='0.1.3', max_core='0.1.3'):
+def make_package(mid, name, source, *, release='0.1.0', dependencies=None, min_core='0.1.4', max_core='0.1.4'):
     """Developer helper; exact bytes are used for independent SHA-256 verification."""
     return json.dumps(dict(format=FORMAT,api=API,id=mid,name=name,version=release,
         min_core=min_core,max_core=max_core,dependencies=dependencies or {},source=source,
@@ -138,11 +138,16 @@ class ModuleStore:
     """
     def __init__(self, root):
         self.root=Path(root).resolve(); self.folder=self.root/'modules'; self.index=self.folder/'installed-alpha.json'
-        self.packages=self.folder/'packages'; self.error=None; self.entries={}
+        self.packages=self.folder/'packages'; self.error=None; self.entries={}; self.online={}
         try:
             for p in (self.folder,self.packages):
                 if p.is_symlink() or p.resolve().parent!=p.parent: raise ValueError('Unsafe module folder')
                 p.mkdir(exist_ok=True)
+            trust=self.folder/'official-online.json'
+            if trust.exists() or trust.is_symlink():
+                approved=parse_json(read_limited(trust,256*1024))
+                if not isinstance(approved,dict) or len(approved)>MAX_MODULES or any(not valid_id(k) or not isinstance(v,str) or not DIGEST.fullmatch(v) for k,v in approved.items()):raise ValueError('Invalid online approval index')
+                self.online=approved
             if self.index.is_symlink(): raise ValueError('Unsafe module index')
             if self.index.exists():
                 obj=parse_json(read_limited(self.index,256*1024))
@@ -166,13 +171,15 @@ class ModuleStore:
         if not isinstance(digest,str) or not DIGEST.fullmatch(digest): raise ValueError('Invalid package digest')
         return self.packages/(digest+'.qmodule')
 
-    def read(self, mid, entry):
+    def official(self, package):return package.digest in OFFICIAL or self.online.get(package.id)==package.digest
+
+    def read(self, mid, entry, core=None):
         self._check(); raw=read_limited(self.path(entry['sha256']))
         if len(raw)!=entry['size'] or hashlib.sha256(raw).hexdigest()!=entry['sha256']:
             raise ValueError('Installed package size/checksum mismatch')
-        package=Package.parse(raw)
+        package=Package.parse(raw,core)
         if package.id!=mid: raise ValueError('Installed package identity mismatch')
-        if mid=='example' and package.digest not in OFFICIAL: raise ValueError('Reserved official module identity')
+        if mid=='example' and not self.official(package): raise ValueError('Reserved official module identity')
         return package
 
     def _save(self, entries):
@@ -263,7 +270,8 @@ class Runtime:
         self.started=True
         if self.store.error:
             self.log.error('Modules','INDEX_FAILED',self.store.error); return self
-        try:self.store.prune(e['sha256'] for e in self.snapshot.values())
+        try:
+            if not (self.store.root/'updates'/'active.json').exists():self.store.prune(e['sha256'] for e in self.snapshot.values())
         except OSError as exc:self.log.error('Modules','PACKAGE_CLEANUP_FAILED','Unreferenced package cleanup failed',exception=exc)
         self.log.debug('Modules','DISCOVERY',f'{len(self.snapshot)} registered packages; safe mode={self.safe}')
         # Validate all enabled packages before any Python execution.
@@ -272,7 +280,7 @@ class Runtime:
                 p=self.store.read(mid,e); self.packages[mid]=p
                 if not e['enabled']: self.status[mid]='Disabled'
                 elif self.safe: self.status[mid]='Safe mode'
-                elif p.digest not in OFFICIAL and not self.allow_third_party: self.status[mid]='Third-party blocked'
+                elif not self.store.official(p) and not self.allow_third_party: self.status[mid]='Third-party blocked'
                 else: self.status[mid]='Pending'
                 self.note(mid,'Debug','PACKAGE_VALIDATED',self.status[mid])
             except Exception as exc:

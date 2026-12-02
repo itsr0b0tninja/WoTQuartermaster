@@ -193,7 +193,7 @@ def inspect_archive(path,cancel=None,extract=None,compatible=False):
         if MANIFEST not in names or z.getinfo(MANIFEST).file_size>MAX_MANIFEST:raise ValueError('Missing or excessive backup manifest')
         m=json.loads(z.read(MANIFEST))
         if not isinstance(m,dict) or set(m)!={'format','schema','kind','created','core','player_schema','files'} or m['format']!=FORMAT or type(m['schema']) is not int or m['schema']!=1 or m['kind'] not in KINDS or not isinstance(m['files'],dict) or type(m['created']) not in (int,float) or not 0<m['created']<=time.time()+300 or type(m['player_schema']) is not int or not isinstance(m['core'],str):raise ValueError('Invalid backup manifest')
-        if compatible and (m['kind']=='recovery' or m['core'] not in (VERSION,'A-v0.1.3') or m['player_schema']!=SCHEMA):raise ValueError('Backup requires a compatible application; recovery archives are retained for manual salvage')
+        if compatible and (m['kind']=='recovery' or m['core'] not in (VERSION,'A-v0.1.3','A-v0.1.3.1') or m['player_schema']!=SCHEMA):raise ValueError('Backup requires a compatible application; recovery archives are retained for manual salvage')
         if set(names)!={MANIFEST,*m['files']} or not all(permitted(n,m['kind']) for n in m['files']):raise ValueError('Unexpected backup content')
         for i in infos:
             cancelled(cancel)

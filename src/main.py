@@ -8,16 +8,22 @@ from .core.health import Health
 from .core.modules import ModuleStore,Runtime
 from .core.database import DataServices
 from .core.backups import apply_pending,startup_record
+from .core import updater
 
 
 def main(argv=None):
     from PySide6.QtWidgets import QApplication,QMessageBox,QProgressDialog
     from PySide6.QtCore import QLockFile,QTimer,Qt
     from .ui.window import Window
-    parser=argparse.ArgumentParser(); parser.add_argument('--root',type=Path,default=default_root()); parser.add_argument('--smoke-test',action='store_true',help='Launch and close for isolated build verification'); parser.add_argument('--safe-modules',action='store_true',help='Start with external modules disabled'); args=parser.parse_args(argv)
+    parser=argparse.ArgumentParser(); parser.add_argument('--root',type=Path,default=default_root()); parser.add_argument('--smoke-test',action='store_true',help='Launch and close for isolated build verification'); parser.add_argument('--safe-modules',action='store_true',help='Start with external modules disabled'); parser.add_argument('--update-helper');parser.add_argument('--update-health');parser.add_argument('--recover-update',action='store_true'); args=parser.parse_args(argv)
+    if args.update_helper:return updater.helper(args.root,args.update_helper,args.recover_update)
     if args.smoke_test and (args.root.exists() or '--root' not in (argv if argv is not None else sys.argv[1:])):return 2
     app=QApplication([]); app.setApplicationName('WoTQuartermaster Alpha')
     root=args.root.resolve(); root.mkdir(parents=True,exist_ok=True)
+    try:
+        if (root/'updates').exists() and not updater.startup_gate(root,args.update_health):return 0
+    except Exception as e:
+        QMessageBox.critical(None,'Update recovery required',str(e));return 2
     if (root/'.instance.lock').is_symlink():return 2
     lock=QLockFile(str(root/'.instance.lock'))
     if not lock.tryLock(0): QMessageBox.information(None,'WoTQuartermaster','This installation is already running or cannot be locked.'); return 2
@@ -52,12 +58,26 @@ def main(argv=None):
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
             window=Window(paths,settings,log,tasks,events,health,runtime); window.show_restored()
+            if args.update_health:
+                window.setEnabled(False)
+                def update_health():
+                    if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:
+                        QTimer.singleShot(100,update_health);return
+                    try:updater.confirm_health(root,args.update_health,window)
+                    except Exception as e:log.error('Updater','HEALTH_FAILED','Update health failed',exception=e);app.exit(1);return
+                    def committed():
+                        state=updater.phase(updater.transaction(root,args.update_health))
+                        if state=='committed':window.setEnabled(True);window.navigate('Updates');window.update_status.setText('Update installed and verified.');log.normal('Updater','HEALTH_CONFIRMED','Update successful')
+                        elif state in ('rolled-back','abandoned'):app.exit(1)
+                        else:QTimer.singleShot(200,committed)
+                    committed()
+                QTimer.singleShot(500,update_health)
             if restored and not args.smoke_test:QTimer.singleShot(0,lambda:window.notify_restore_result(restored))
             if args.smoke_test:
                 def smoke():
                     if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:
                         QTimer.singleShot(100,smoke); return
-                    window.navigate('Settings'); window.navigate('Modules'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True); window.close()
+                    window.navigate('Settings'); window.navigate('Modules'); window.navigate('Updates'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True); window.close()
                 QTimer.singleShot(500,smoke)
             result=app.exec(); clean=result==0
         finally:sys.excepthook=previous_hook
