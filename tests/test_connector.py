@@ -161,13 +161,17 @@ class ConnectorTests(unittest.TestCase):
         row=self.db.read(a,'depot','stock')
         self.assertIsNone(row['value']['LOOT_BOX'])
         self.assertEqual(row['value']['LOOT_BOX_status'],'unavailable')
+        self.assertEqual(self.db.read(a,'depot','loot_boxes')['quality'],'missing')
         self.s['revision']+=1
         self.section('depot',{'SHELL':{'12':100},'LOOT_BOX':{},'LOOT_BOX_status':'ok'})
         self.assertEqual(self.poll()['optional_inventory']['LOOT_BOX'],'ok')
+        self.assertEqual(self.db.read(a,'depot','loot_boxes')['quality'],'verified')
         self.s['revision']+=1
         self.section('depot',{'SHELL':None,'LOOT_BOX':None,'LOOT_BOX_status':'unavailable'},'partial',{'SHELL':'Unavailable'})
         self.assertIn('partial',self.poll()['state'])
         self.assertEqual(self.db.read(a,'depot','stock')['value']['SHELL'],{'12':100})
+        self.assertEqual(self.db.read(a,'depot','loot_boxes')['quality'],'stale')
+        self.assertEqual(self.db.read(a,'depot','loot_boxes')['value'],{})
     def test_invalid_optional_inventory_rejected(self):
         self.section('depot',{'LOOT_BOX':{},'LOOT_BOX_status':'unavailable'})
         self.assertIn('Invalid',self.poll()['state'])

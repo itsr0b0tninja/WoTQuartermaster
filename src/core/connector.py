@@ -277,6 +277,20 @@ class Connector:
             capture('finance','premium',premium,'ok' if premium is not None and 'premium' not in errors else 'unavailable')
         if 'premium_expiry' in data:
             capture('finance','premium_expiry',expiry,'ok' if 'premium_expiry' not in errors and (expiry is not None or premium is False) else 'unavailable')
+        if 'LOOT_BOX' in optional:
+            # Separate quantity quality from availability of the ordinary depot.
+            box_status=optional['LOOT_BOX']
+            if box_status=='ok':
+                capture('depot','loot_boxes',depot_data['LOOT_BOX'],'ok')
+            else:
+                previous=self.player.read(self.scope,'depot','loot_boxes')
+                old_stock=self.player.read(self.scope,'depot','stock')
+                if previous is None and old_stock is not None and old_stock['quality']=='verified' and isinstance(old_stock['value'],dict) and isinstance(old_stock['value'].get('LOOT_BOX'),dict):
+                    records.append(('depot','loot_boxes',old_stock['value']['LOOT_BOX'],'stale'))
+                else:
+                    capture('depot','loot_boxes',None,'unavailable')
+        elif 'sections' in data and self.player.read(self.scope,'depot','loot_boxes') is not None:
+            capture('depot','loot_boxes',None,'unavailable')
         if 'sections' in data:
             for name,(kind,k,_) in SECTIONS.items():
                 status,value,_=parsed.get(name,('pending',None,{}))
