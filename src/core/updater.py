@@ -7,7 +7,7 @@ from urllib.request import Request, build_opener, HTTPRedirectHandler
 from uuid import uuid4
 from .foundation import VERSION, MODULE_CORE_VERSION, Settings, atomic_text
 from .backups import inside, unsafe, atomic_copy, inspect_archive, cancelled, INTERVAL
-from .modules import ModuleStore, Package, version, valid_id, parse_json, MAX_MODULES, MAX_BYTES
+from .modules import ModuleStore, Package, version, valid_id, parse_json, MAX_MODULES, MAX_BYTES, OFFICIAL
 from .qmpack import Catalogue, Pack, MAX_PACK
 from .database import SCHEMA
 
@@ -196,7 +196,7 @@ def replace_side(root,tx,plan,side):
     if not matches_side(root,plan,side):raise ValueError('Update replacement verification failed')
 
 def module_graph(packages,entries,store,settings,approved):
-    enabled={n:p for n,p in packages.items() if entries[n]['enabled'] and (store.official(p) or approved.get(n)==p.digest or settings.flag('third_party_modules'))}
+    enabled={n:p for n,p in packages.items() if entries[n]['enabled'] and (p.digest in OFFICIAL or approved.get(n)==p.digest or settings.flag('third_party_modules'))}
     if settings.flag('safe_modules') and enabled:raise ValueError('Exit safe module mode before updating enabled modules')
     visited=set();visiting=set()
     def visit(n):
@@ -258,7 +258,7 @@ def prepare(root,backups,manifest,keys,cancel,holds=()):
         settings=Settings(root)
         for key,e in selected.items():
             cancelled(cancel)
-            path=tx/'payload'/e['asset'];download(e,path,cancel)
+            path=tx/'payload'/e['asset'];download(e,path,cancel);verify(path,e,cancel)
             if key=='desktop':
                 with path.open('rb') as inp:
                     if inp.read(2)!=b'MZ':raise ValueError('Invalid Windows executable')
@@ -300,7 +300,8 @@ def prepare(root,backups,manifest,keys,cancel,holds=()):
         # Last check immediately before requesting shutdown; helper repeats it.
         ensure_backup(backups,cancel);cancelled(cancel)
         if not game_closed():raise ValueError('Game started; update deferred')
-        save_json(tx/'plan.json',p);set_phase(tx,'prepared');return token
+        save_json(tx/'plan.json',p);set_phase(tx,'prepared')
+        prepare_runner(root,token,cancel);return token
     except Exception:
         # No active marker exists. Retain staging for diagnostics if cleanup fails.
         shutil.rmtree(tx,ignore_errors=True);raise
@@ -324,13 +325,18 @@ def launch(root,path,*args):
 def can_install(root):
     return os.name=='nt' and getattr(sys,'frozen',False) and Path(sys.executable).resolve()==inside(root,EXE).resolve()
 
+def prepare_runner(root,token,cancel=None):
+    """Hash and copy the runner off the GUI thread. Helper re-verifies staged files."""
+    tx=transaction(root,token);runner=inside(tx,'runner.exe');target=inside(root,EXE)
+    atomic_copy(target,runner,cancel);verify(runner,fingerprint(target,cancel),cancel)
+    save_json(inside(tx,'runner.json'),fingerprint(runner,cancel))
+    cancelled(cancel)
+
 def start_helper(root,token):
     if not can_install(root):raise ValueError('Run the portable Windows executable named WoTQuartermaster.exe')
     if active_token(root):raise ValueError('An update transaction is already active')
-    tx=transaction(root,token);p=plan_read(tx);verify_side(tx,p,'new')
-    if phase(tx)!='prepared' or not matches_side(root,p,'old') or not game_closed() or not fresh_backup(root):raise ValueError('Update conditions changed; check again')
-    runner=inside(tx,'runner.exe');atomic_copy(inside(root,EXE),runner)
-    verify(runner,fingerprint(inside(root,EXE)))
+    tx=transaction(root,token);runner=inside(tx,'runner.exe')
+    if phase(tx)!='prepared' or not runner.is_file() or not (tx/'runner.json').is_file():raise ValueError('Update is not prepared')
     save_json(inside(updates_dir(root),'active.json'),{'token':token})
     try:launch(root,runner,'--update-helper',token)
     except Exception:
@@ -361,6 +367,7 @@ def helper(root,token,recover=False):
     instance=QLockFile(str(root/'.instance.lock'));locked=False;proc=None;closed=False;mutated=False
     try:
         if active_token(root)!=token or Path(sys.executable).resolve()!=inside(tx,'runner.exe').resolve():raise ValueError('Update helper identity mismatch')
+        verify(inside(tx,'runner.exe'),read_json(inside(tx,'runner.json')))
         p=plan_read(tx);state=phase(tx)
         if state in ('committed','rolled-back','abandoned'):
             clear_active(root);return 0
@@ -370,6 +377,7 @@ def helper(root,token,recover=False):
             mutated=True
             raise ValueError('Interrupted update: restoring previous software')
         if state!='prepared':raise ValueError('Unknown update phase')
+        verify(inside(root,EXE),read_json(inside(tx,'runner.json')))
         if (root/'.running').exists():raise ValueError('Prior application did not close cleanly')
         if (root/'backups'/'.restore').exists() or not game_closed() or not fresh_backup(root):raise ValueError('Update safety preconditions no longer met')
         if not matches_side(root,p,'old'):raise ValueError('Installation changed after approval')
@@ -443,6 +451,7 @@ def confirm_health(root,token,window):
 
 def prepare_rollback(root,backups,cancel):
     root=Path(root).resolve();prior=read_json(inside(updates_dir(root),'previous.json'))['token'];oldtx=transaction(root,prior);p=plan_read(oldtx)
+    if core_tuple(p['old_core'])<core_tuple('A-v0.1.4'):raise ValueError('Previous version predates the update health protocol')
     if phase(oldtx)!='committed' or p['new_core']!=VERSION or not matches_side(root,p,'new',cancel):raise ValueError('Current software has changed; previous set cannot be safely rolled back')
     if not game_closed() or active_token(root) or backups.pending.exists():raise ValueError('Rollback requires game closed and no pending transaction')
     ensure_backup(backups,cancel);verify_side(oldtx,p,'old',cancel)
@@ -465,4 +474,4 @@ def prepare_rollback(root,backups,cancel):
     ptr=inside(tx,'new/'+POINTER) if POINTER in q['new'] and q['new'][POINTER] else inside(root,POINTER)
     if POINTER in q['new'] and q['new'][POINTER] is None:q['catalogue']=None
     elif ptr.exists():q['catalogue']=read_json(ptr)['sha256']
-    save_json(tx/'plan.json',q);set_phase(tx,'prepared');return token
+    save_json(tx/'plan.json',q);set_phase(tx,'prepared');prepare_runner(root,token,cancel);return token

@@ -57,7 +57,7 @@ def main(argv=None):
             log.crash(exc); app.exit(1)
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
-            window=Window(paths,settings,log,tasks,events,health,runtime); window.show_restored()
+            window=Window(paths,settings,log,tasks,events,health,runtime); window.update_auto_enabled=not (args.smoke_test or args.update_health); window.show_restored()
             if args.update_health:
                 window.setEnabled(False)
                 def update_health():
@@ -67,9 +67,12 @@ def main(argv=None):
                     except Exception as e:log.error('Updater','HEALTH_FAILED','Update health failed',exception=e);app.exit(1);return
                     def committed():
                         state=updater.phase(updater.transaction(root,args.update_health))
-                        if state=='committed':window.setEnabled(True);window.navigate('Updates');window.update_status.setText('Update installed and verified.');log.normal('Updater','HEALTH_CONFIRMED','Update successful')
+                        if state=='committed':window.update_auto_enabled=True;window.update_next=__import__('time').monotonic()+3600;window.setEnabled(True);window.navigate('Updates');window.update_status.setText('Update installed and verified.');log.normal('Updater','HEALTH_CONFIRMED','Update successful')
                         elif state in ('rolled-back','abandoned'):app.exit(1)
-                        else:QTimer.singleShot(200,committed)
+                        else:
+                            guard=QLockFile(str(root/'updates'/'.update.lock'))
+                            if guard.tryLock(0):guard.unlock();app.exit(1);return
+                            QTimer.singleShot(200,committed)
                     committed()
                 QTimer.singleShot(500,update_health)
             if restored and not args.smoke_test:QTimer.singleShot(0,lambda:window.notify_restore_result(restored))
@@ -83,7 +86,7 @@ def main(argv=None):
         finally:sys.excepthook=previous_hook
     except Exception as e:
         if log:log.crash(e)
-        QMessageBox.critical(None,'Quartermaster startup failed',str(e))
+        if not args.update_health:QMessageBox.critical(None,'Quartermaster startup failed',str(e))
     finally:
         if runtime:runtime.begin_shutdown()
         drained=tasks is None or tasks.close()

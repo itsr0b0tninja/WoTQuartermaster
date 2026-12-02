@@ -79,3 +79,15 @@ class Updates(unittest.TestCase):
         cat=Catalogue(self.root);self.assertEqual(cat.load()['revision'],'2026-12-02.1')
         u.replace_side(self.root,tx,plan,'old');self.assertFalse(cat.pointer.exists())
         with self.assertRaises(ValueError):self.manifest('database',e|{'distribution_approved':False})
+
+    def test_download_revalidation_and_retained_runner(self):
+        e=self.entry('desktop',b'MZnew')
+        with patch.object(u,'game_closed',return_value=True),patch.object(u,'download',side_effect=lambda entry,dest,c:dest.write_bytes(b'MZbad')):
+            with self.assertRaises(ValueError):u.prepare(self.root,self.b,self.manifest('desktop',e),['desktop'],self.cancel)
+        token=self.prep('desktop',b'MZnew')
+        tx=u.transaction(self.root,token);u.verify(tx/'runner.exe',u.read_json(tx/'runner.json'))
+        self.assertEqual((tx/'runner.exe').read_bytes(),b'MZold')
+    def test_module_hold_rejects_batch(self):
+        raw=make_package('testmod','Test','def register(ctx): return {}',release='0.1.1')
+        m=self.manifest('module:testmod',self.entry('module:testmod',raw))
+        with self.assertRaises(ValueError):u.prepare(self.root,self.b,m,['module:testmod'],self.cancel,{'module:testmod'})

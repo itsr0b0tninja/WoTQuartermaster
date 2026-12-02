@@ -271,7 +271,7 @@ class Runtime:
         if self.store.error:
             self.log.error('Modules','INDEX_FAILED',self.store.error); return self
         try:
-            if not (self.store.root/'updates'/'active.json').exists():self.store.prune(e['sha256'] for e in self.snapshot.values())
+            if not any((self.store.root/'updates'/n).exists() for n in ('active.json','previous.json')):self.store.prune(e['sha256'] for e in self.snapshot.values())
         except OSError as exc:self.log.error('Modules','PACKAGE_CLEANUP_FAILED','Unreferenced package cleanup failed',exception=exc)
         self.log.debug('Modules','DISCOVERY',f'{len(self.snapshot)} registered packages; safe mode={self.safe}')
         # Validate all enabled packages before any Python execution.

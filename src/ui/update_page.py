@@ -6,7 +6,7 @@ from ..core import updater as u
 
 class UpdatePage:
     def updates_page(self,l):
-        self.update_manifest={};self.update_rows=[];self.update_job=None;self.update_action='';self.update_next=0;self.update_shutdown=False;self.update_cancelled=False
+        self.update_manifest={};self.update_rows=[];self.update_job=None;self.update_action='';self.update_next=0;self.update_shutdown=False;self.update_cancelled=False;self.update_auto_enabled=True
         self.update_status=QLabel('No update check yet.');self.update_status.setWordWrap(True);l.addWidget(self.update_status)
         self.update_notice=QLabel('Single development stream · Game database distribution awaiting permission.');self.update_notice.setWordWrap(True);l.addWidget(self.update_notice)
         self.update_list=QListWidget();l.addWidget(self.update_list,1)
@@ -92,7 +92,7 @@ class UpdatePage:
             except Exception as e:
                 self.update_status.setText('Update deferred: '+str(e));self.log.error('Updater','UPDATE_DEFERRED','Update operation failed; installed files retained',exception=e)
             self.update_job=None;self.update_next=time.monotonic()+3600
-        if getattr(sys,'frozen',False) and self.settings.flag('update_checks') and self.backup_scanned and self.update_idle() and time.monotonic()>=self.update_next and not u.active_token(self.paths.root):
+        if self.update_auto_enabled and getattr(sys,'frozen',False) and self.settings.flag('update_checks') and self.backup_scanned and self.update_idle() and time.monotonic()>=self.update_next and not u.active_token(self.paths.root):
             self.check_updates()
         for b in self.update_controls:b.setEnabled(self.update_idle())
         self.update_cancel.setEnabled(self.update_job is not None and not self.update_shutdown)

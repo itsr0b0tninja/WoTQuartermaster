@@ -52,6 +52,11 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 dist/WoTQuartermaster.exe).Hash.ToLower()
           "$hash  WoTQuartermaster.exe" | Set-Content -Encoding ascii dist/WoTQuartermaster.exe.sha256
           Copy-Item resolved-build-dependencies.txt dist/
+      - name: Compiled updater helper and automatic restart
+        shell: pwsh
+        run: |
+          $env:PYTHONPATH = "$PWD"
+          python tests/compiled_update_smoke.py dist/WoTQuartermaster.exe
       - uses: actions/upload-artifact@v4
         with:
           name: WoTQuartermaster-alpha-test-build
