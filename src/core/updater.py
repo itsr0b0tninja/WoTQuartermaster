@@ -32,7 +32,11 @@ def core_tuple(v):
     x=tuple(map(int,v[3:].split('.')))
     return x+(0,)*(4-len(x))
 
-def compatible_core(v):return '.'.join(str(x) for x in core_tuple(v)[:3])
+def compatible_core(v):
+    # Desktop release and module API compatibility are independent.
+    core_tuple(v)
+    if v==VERSION:return MODULE_CORE_VERSION
+    return '.'.join(str(x) for x in core_tuple(v)[:3])
 def patch_tuple(v):
     if not isinstance(v,str) or not PATCH.fullmatch(v):raise ValueError('Invalid game patch')
     x=tuple(map(int,v.split('.')));return x+(0,)*(4-len(x))

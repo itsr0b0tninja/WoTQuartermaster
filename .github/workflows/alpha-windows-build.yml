@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.2.3 local definition maintenance and verified release.
+# Approved A-v0.2.3; retry after module API compatibility correction.
 on:
   workflow_dispatch:
   push:

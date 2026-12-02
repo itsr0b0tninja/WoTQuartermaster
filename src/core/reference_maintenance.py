@@ -266,7 +266,7 @@ class ReferenceMaintenance:
             if inventory(root,gate)!=inv or version_digest(root)!=version_hash:raise Deferred('Game files changed during check')
             if self.catalogue.sha!=old_sha:raise Deferred('Catalogue changed during check')
             if changed:
-                fd,tmp=tempfile.mkstemp(prefix='.reference-candidate-',dir=self.catalogue.root);os.close(fd);p=Path(tmp)
+                fd,tmp=tempfile.mkstemp(prefix='.qmpack-reference-',dir=self.catalogue.root);os.close(fd);p=Path(tmp)
                 try:
                     with pack.path.open('rb') as inp,p.open('wb') as out:
                         for b in iter(lambda:inp.read(1024*1024),b''):gate.check();out.write(b)

@@ -40,6 +40,9 @@ class Updates(unittest.TestCase):
         u.replace_side(self.root,tx,p,'new');self.assertEqual((self.root/u.EXE).read_bytes(),b'MZnew')
         u.replace_side(self.root,tx,p,'old');self.assertEqual((self.root/u.EXE).read_bytes(),b'MZold')
         self.assertEqual(self.player.status()['battles'],1)
+    def test_current_module_api_matches_runtime(self):
+        from src.core.foundation import VERSION,MODULE_CORE_VERSION
+        self.assertEqual(u.compatible_core(VERSION),MODULE_CORE_VERSION)
     def test_module_exact_approval_and_rollback(self):
         raw=make_package('testmod','Test','def register(ctx): return {}',release='0.1.1')
         token=self.prep('module:testmod',raw);tx=u.transaction(self.root,token);p=u.plan_read(tx)
