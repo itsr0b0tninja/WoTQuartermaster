@@ -1,6 +1,8 @@
 from __future__ import annotations
 from pathlib import Path
 import sys
+import time
+from datetime import datetime
 from datetime import date
 from queue import Full
 from PySide6.QtCore import Qt, QTimer, QByteArray
@@ -9,11 +11,12 @@ from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,QStackedWidget,QButtonGroup,QScrollArea,QFrame,QLineEdit,QCheckBox,QComboBox,QFileDialog,QMessageBox,QPlainTextEdit,QDialog,QDialogButtonBox,QInputDialog,QApplication,QListWidget,QListWidgetItem,QTabWidget)
 from ..core.foundation import VERSION,MODES,detect_game,game_candidate,atomic_text
 from ..core.database import DataServices
+from ..core.backups import Backups,inspect_archive,INTERVAL
 from ..core.modules import Runtime,ModuleStore,Package,EXAMPLE,OFFICIAL,read_limited,ModuleUnavailable
 
 GROUPS=(('',('Overview','General Settings')),('PLAYER',('Garage','Crew','Depot','Research')),('ADVISORS',('Playstyles','Performance','Finance','Progression','Configuration','Tactics')),('BATTLE',('Map atlas','Battle')),('SYSTEM',('Data Manager','Modules','Settings','Updates')))
 MILESTONES={'General Settings':'A-v0.1.2 / A-v0.2.x','Garage':'A-v0.3.x','Crew':'A-v0.3.x','Depot':'A-v0.3.x','Research':'A-v0.3.x','Playstyles':'Separate design review','Performance':'A-v0.4.x','Finance':'A-v0.5.x','Progression':'A-v0.6.x','Configuration':'A-v0.7.x','Tactics':'A-v0.8.x','Map atlas':'A-v0.8.x','Battle':'A-v0.8.x','Updates':'A-v0.1.4'}
-STYLE='''QWidget {background:#191c20;color:#e2e5e8;font-size:13px;} QFrame#header,QFrame#sidebar {background:#25292d;} QLabel#heading {font-size:20px;font-weight:600;} QLabel#muted {color:#a7afb7;} QPushButton {background:#30363c;border:1px solid #424951;border-radius:4px;padding:6px 10px;} QPushButton:checked {background:#52533e;color:#fff1be;} QPushButton:hover {background:#3e454c;} QPushButton:disabled {color:#767c83;} QLineEdit,QComboBox,QPlainTextEdit {background:#111417;border:1px solid #49515a;border-radius:3px;padding:4px;}'''
+STYLE='''QWidget {background:#191c20;color:#e2e5e8;font-size:13px;} QFrame#header,QFrame#sidebar {background:#25292d;} QLabel#heading {font-size:20px;font-weight:600;} QLabel#muted {color:#a7afb7;} QPushButton {background:#30363c;border:1px solid #424951;border-radius:4px;padding:6px 10px;} QPushButton:checked {background:#52533e;color:#fff1be;} QPushButton:hover {background:#3e454c;} QPushButton:disabled {color:#767c83;} QLineEdit,QComboBox,QPlainTextEdit {background:#111417;border:1px solid #49515a;border-radius:3px;padding:4px;} QTabWidget::pane {border:1px solid #49515a;background:#191c20;} QTabBar::tab {background:#30363c;color:#e2e5e8;border:1px solid #49515a;padding:8px 15px;margin-right:2px;} QTabBar::tab:selected {background:#46505b;color:#ffffff;border-bottom:3px solid #8bb5de;} QTabBar::tab:hover:!selected {background:#3e454c;color:#ffffff;} QTabBar::tab:disabled {background:#25292d;color:#8e969e;}'''
 
 def label(text, name=None):
     l=QLabel(text); l.setTextFormat(Qt.TextFormat.PlainText); l.setWordWrap(True)
@@ -25,6 +28,7 @@ class Window(QMainWindow):
         super().__init__(); self.paths,self.settings,self.log,self.tasks,self.events,self.health=paths,settings,log,tasks,events,health
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.module_widgets={}; self.module_rows=None
+        self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
         # overrides SW_SHOWMAXIMIZED with SW_SHOWNOACTIVATE in Qt's show_sys().
@@ -124,6 +128,8 @@ class Window(QMainWindow):
             except Exception as exc:details.append(title+': '+str(exc))
         self.module_details.setPlainText('\n'.join(details) if mid else 'No installed modules. Install the bundled example to test the engine.')
     def module_action(self,fn):
+        if self.backup_job is not None and self.backup_action=='Backup Everything':
+            self.statusBar().showMessage('Full backup in progress; retry module change afterwards',4000);return
         try:
             if fn() is False:return
             self.module_rows=None; self.refresh_modules(); self.statusBar().showMessage('Module changes saved for next launch',4000)
@@ -213,8 +219,9 @@ class Window(QMainWindow):
             self.settings.update(game_path=p,**{k:'yes' if v.isChecked() else 'no' for k,v in self.checks.items() if v.isEnabled()}); self.log.normal('Core','SETTINGS_SAVED','Application settings saved'); self.events.emit('settings_changed',None); self.apply_topmost(); self.statusBar().showMessage('Settings saved',3000)
         except (OSError,ValueError) as e:self.log.error('Core','SETTINGS_SAVE_FAILED','Settings not saved',exception=e); QMessageBox.warning(self,'Settings not saved',str(e))
     def data_manager(self,l):
-        tabs=QTabWidget(); l.addWidget(tabs,1)
+        tabs=QTabWidget(); self.data_tabs=tabs; l.addWidget(tabs,1)
         databases=QWidget(); dl=QVBoxLayout(databases); tabs.addTab(databases,'Databases')
+        backups=QWidget(); self.backup_page(QVBoxLayout(backups)); tabs.addTab(backups,'Backups')
         diagnostics=QWidget(); self.diagnostics(QVBoxLayout(diagnostics)); tabs.addTab(diagnostics,'Diagnostics')
         dl.addWidget(label('Game reference database','heading'))
         self.catalogue_label=label('No reference pack installed');dl.addWidget(self.catalogue_label)
@@ -226,6 +233,7 @@ class Window(QMainWindow):
         self.db_status=label('Local files only. No live account data collected.','muted');dl.addWidget(self.db_status);dl.addStretch()
     def db_start(self,title,fn):
         if self.db_job is not None:return
+        if self.backup_job is not None and self.backup_action=='Backup Everything':self.db_status.setText('Full backup in progress; retry later.');return
         try:
             self.db_action=title;self.db_job=self.tasks.submit('database-operation',fn,priority=20);self.db_status.setText(title+'…')
             for b in self.db_buttons:b.setEnabled(False)
@@ -247,7 +255,102 @@ class Window(QMainWindow):
         info=c.info() if c else None
         self.catalogue_label.setText(('Revision '+str(info['revision'])+' · '+f"{info['sections']} sections · {info['indices']} retrieval indexes\n{info['rows']:,} source rows · {info['rules']} protected reference records\nLocal integrity validated at import; game compatibility not checked") if info else ('Catalogue unavailable; files preserved' if self.data.catalogue.error else 'No reference pack installed'))
         self.player_label.setText(f"{p['status']} · Schema {p['schema'] if p['schema'] is not None else '—'}\nStored accounts: {p['accounts'] if p['accounts'] is not None else '—'} · Recorded battles: {p['battles'] if p['battles'] is not None else '—'}\nAwaiting Connector integration.")
-        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+('Offline candidate' if info else 'Unavailable')+'\nConnector: not installed\nBackups: not available')
+        self.db_health.setText('Player database: '+p['status']+'\nCatalogue: '+('Offline candidate' if info else 'Unavailable')+'\nConnector: not installed\nBackups: '+self.backup_health())
+    def backup_page(self,l):
+        l.addWidget(label('Local backups · automatic every 24 hours · retain latest three verified','muted'))
+        self.backup_label=label('Checking backup status…');l.addWidget(self.backup_label)
+        self.backup_message=label('Manual and full backups are retained until you delete them.','muted');l.addWidget(self.backup_message)
+        row=QHBoxLayout();self.backup_buttons=[]
+        for title,fn in [('Backup Now',lambda:self.backup_create('manual')),('Backup Everything',lambda:self.backup_create('full')),('Import Backup',self.backup_import),('Refresh',self.backup_refresh)]:
+            b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.backup_buttons.append(b)
+        l.addLayout(row);self.backup_list=QListWidget();l.addWidget(self.backup_list,1)
+        self.backup_details=QPlainTextEdit();self.backup_details.setReadOnly(True);self.backup_details.setMaximumHeight(120);l.addWidget(self.backup_details)
+        self.backup_list.currentItemChanged.connect(lambda *_:self.backup_selection())
+        row=QHBoxLayout();self.backup_selected_buttons=[]
+        for title,fn in [('Details',self.backup_selection),('Verify',self.backup_verify),('Restore',self.backup_restore),('Delete',self.backup_delete)]:
+            b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.backup_selected_buttons.append(b)
+        b=QPushButton('Open Folder');b.clicked.connect(lambda:QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.backups.folder))));row.addWidget(b);l.addLayout(row)
+    def backup_selected(self):
+        item=self.backup_list.currentItem()
+        return next((r for r in self.backup_rows if item and r['path']==item.data(Qt.ItemDataRole.UserRole)),None)
+    def backup_selection(self):
+        r=self.backup_selected()
+        self.backup_details.setPlainText('\n'.join(f'{k}: {v}' for k,v in r.items() if k!='path') if r else 'Select an archive to inspect its details.')
+    def backup_health(self):
+        if self.backups.pending.exists():return 'Restore staged — restart required'
+        if self.backup_job is not None:return self.backup_action+'…'
+        if self.backup_error:return 'Last operation failed — see diagnostics'
+        if not self.backup_scanned:return 'Checking'
+        latest=self.backups.latest(self.backup_rows)
+        if not latest:return 'No verified backup'
+        return ('Overdue' if self.backups.due(self.backup_rows) else 'Protected')+' · '+datetime.fromtimestamp(latest).strftime('%Y-%m-%d %H:%M')
+    def backup_start(self,title,fn):
+        if self.backup_job is not None:return
+        try:
+            self.backup_action=title
+            self.backup_job=self.tasks.submit('backup-operation',fn,priority=30)
+            self.backup_message.setText(title+'…')
+        except (RuntimeError,Full):self.backup_message.setText('Backup task unavailable; retry later.')
+    def backup_create(self,kind):
+        if self.backups.pending.exists():return
+        if kind=='full' and self.db_job is not None:
+            self.backup_message.setText('Wait for the catalogue operation to finish.');return
+        def work(cancel):
+            self.backups.create(kind,cancel);return self.backups.inventory(cancel)
+        self.backup_start('Backup Everything' if kind=='full' else 'Backup Now',work)
+    def backup_refresh(self):
+        self.backup_start('Check backups',self.backups.inventory)
+    def backup_import(self):
+        path,_=QFileDialog.getOpenFileName(self,'Import backup','','Backup archives (*.zip)')
+        if path:
+            def work(cancel):
+                self.backups.import_file(path,cancel);return self.backups.inventory(cancel)
+            self.backup_start('Import backup',work)
+    def backup_verify(self):
+        r=self.backup_selected()
+        if r:
+            def work(cancel):
+                inspect_archive(self.backups.local(r['path']),cancel);return self.backups.inventory(cancel)
+            self.backup_start('Verify backup',work)
+    def backup_delete(self):
+        r=self.backup_selected()
+        if r and QMessageBox.question(self,'Delete backup','Permanently delete the selected local archive?')==QMessageBox.StandardButton.Yes:
+            def work(cancel):
+                self.backups.delete(r['path']);return self.backups.inventory(cancel)
+            self.backup_start('Delete backup',work)
+    def backup_restore(self):
+        r=self.backup_selected()
+        if not r or r['status']!='Verified' or r['kind']=='recovery' or self.backups.pending.exists():return
+        scope='all included portable data, modules, catalogue and settings' if r['kind']=='full' else 'player records, pending data and settings'
+        if QMessageBox.question(self,'Stage restore','Restore '+scope+' from this archive on next launch?\nProgress recorded after the backup may be lost. A separate recovery archive will be kept. Full restore starts with external modules disabled. Close and reopen after staging completes.')!=QMessageBox.StandardButton.Yes:return
+        def work(cancel):
+            self.backups.stage_restore(r['path'],cancel);return self.backups.inventory(cancel)
+        self.backup_start('Stage restore',work)
+    def refresh_backups(self):
+        if self.backup_job is not None and self.backup_job.done():
+            try:
+                rows=self.backup_job.result();self.backup_rows=rows;self.backup_scanned=True;self.backup_error=False
+                selected=self.backup_selected();self.backup_list.clear()
+                for r in rows:
+                    stamp=datetime.fromtimestamp(r['created']).strftime('%Y-%m-%d %H:%M:%S') if r['created'] else 'Unknown date'
+                    item=QListWidgetItem(f"{stamp} · {r['kind'].title()} · {r['size']:,} bytes · {r['status']}");item.setData(Qt.ItemDataRole.UserRole,r['path']);self.backup_list.addItem(item)
+                    if selected and selected['path']==r['path']:self.backup_list.setCurrentItem(item)
+                if self.backup_list.currentRow()<0 and rows:self.backup_list.setCurrentRow(0)
+                self.backup_message.setText('Restore staged. Close and reopen Quartermaster to apply.' if self.backups.pending.exists() else self.backup_action+' complete.')
+            except Exception:
+                self.backup_error=True;self.backup_message.setText(self.backup_action+' failed; existing backups preserved. See diagnostics.')
+                self.backup_retry=time.monotonic()+60
+                # A failed first attempt must not hang startup or smoke tests.
+                self.backup_scanned=True
+            self.backup_job=None;self.backup_next_scan=time.monotonic()+60
+        if self.backup_job is None and not self.backups.pending.exists() and time.monotonic()>=self.backup_retry and self.db_job is None and (not self.backup_scanned or (time.monotonic()>=self.backup_next_scan and self.backups.due(self.backup_rows))):
+            self.backup_start('Automatic backup',self.backups.maintain)
+        r=self.backup_selected();busy=self.backup_job is not None;pending=self.backups.pending.exists()
+        for b in self.backup_buttons:b.setEnabled(not busy and not pending)
+        for i,b in enumerate(self.backup_selected_buttons):b.setEnabled(not busy and r is not None and not pending and (i!=2 or (r['status']=='Verified' and r['kind']!='recovery')))
+        auto=sum(r['status']=='Verified' and r['group']=='automatic' for r in self.backup_rows)
+        size=sum(r['size'] for r in self.backup_rows)
+        self.backup_label.setText(self.backup_health()+f'\nAutomatic: {auto}/3 · Storage: {size/1024**2:.2f} MiB')
     def diagnostics(self,l):
         l.addWidget(label('Diagnostics · local log viewer','muted'))
         self.history_job=None; self.clear_job=None; self.historical=False; self.history_records=[]; self.rendered_logs=None
@@ -335,7 +438,7 @@ class Window(QMainWindow):
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database()
+        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups()
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
@@ -394,6 +497,6 @@ class Window(QMainWindow):
                 self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if maximized else 'no')
                 self.log_window_state('WINDOW_STATE_SAVED',maximized)
         except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
-        self.timer.stop(); self.latency.stop(); self.tasks.cancel('database-operation')
+        self.timer.stop(); self.latency.stop(); self.tasks.cancel('database-operation'); self.tasks.cancel('backup-operation')
         if self.owns_runtime:self.runtime.shutdown()
         event.accept()

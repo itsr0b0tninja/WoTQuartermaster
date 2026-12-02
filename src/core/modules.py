@@ -89,7 +89,7 @@ class Package:
         if not valid_id(mid) or not isinstance(name,str) or not 1 <= len(name) <= 80 or not name.isprintable():
             raise ValueError('Invalid module identity')
         version(data['version']); lo=version(data['min_core']); hi=version(data['max_core'])
-        if not lo <= version(VERSION.removeprefix('A-v')) <= hi and not (VERSION=='A-v0.1.2' and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
+        if not lo <= version(VERSION.removeprefix('A-v')) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
             raise ValueError('Incompatible core version')
         deps=data['dependencies']
         if not isinstance(deps,dict) or len(deps)>MAX_MODULES or any(not valid_id(k) for k in deps):
@@ -102,7 +102,7 @@ class Package:
         return cls(mid,name,data['version'],data['min_core'],data['max_core'],deps,source,raw,hashlib.sha256(raw).hexdigest())
 
 
-def make_package(mid, name, source, *, release='0.1.0', dependencies=None, min_core='0.1.2', max_core='0.1.2'):
+def make_package(mid, name, source, *, release='0.1.0', dependencies=None, min_core='0.1.3', max_core='0.1.3'):
     """Developer helper; exact bytes are used for independent SHA-256 verification."""
     return json.dumps(dict(format=FORMAT,api=API,id=mid,name=name,version=release,
         min_core=min_core,max_core=max_core,dependencies=dependencies or {},source=source,

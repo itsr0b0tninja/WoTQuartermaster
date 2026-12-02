@@ -7,6 +7,7 @@ from .core.diagnostics import Diagnostics
 from .core.health import Health
 from .core.modules import ModuleStore,Runtime
 from .core.database import DataServices
+from .core.backups import apply_pending
 
 
 def main(argv=None):
@@ -22,7 +23,8 @@ def main(argv=None):
     if not lock.tryLock(0): QMessageBox.information(None,'WoTQuartermaster','This installation is already running or cannot be locked.'); return 2
     log=tasks=runtime=None; marker=root/'.running'; clean=False; result=1
     try:
-        paths=Paths(root).prepare(); settings=Settings(root); log=Diagnostics(root/'logs',settings.values['log_mode']); tasks=Tasks(log); events=Events(log); health=Health(log,tasks)
+        paths=Paths(root).prepare(); restored=apply_pending(root); settings=Settings(root); log=Diagnostics(root/'logs',settings.values['log_mode']); tasks=Tasks(log); events=Events(log); health=Health(log,tasks)
+        if restored:log.record('Normal' if restored=='restored' else 'Error','Recovery','RESTORE_COMPLETE' if restored=='restored' else 'RESTORE_ROLLED_BACK','Pending restore '+restored)
         unclean=marker.exists()
         if unclean:log.error('Recovery','UNCLEAN_SHUTDOWN','Previous session did not finish cleanly')
         atomic_text(marker,log.session+'\n'); log.normal('Core','STARTUP','Application startup',force=True)
@@ -36,6 +38,8 @@ def main(argv=None):
             window=Window(paths,settings,log,tasks,events,health,runtime); window.show_restored()
             if args.smoke_test:
                 def smoke():
+                    if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:
+                        QTimer.singleShot(100,smoke); return
                     window.navigate('Settings'); window.navigate('Modules'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True); window.close()
                 QTimer.singleShot(500,smoke)
             result=app.exec(); clean=result==0

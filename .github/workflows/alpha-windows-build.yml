@@ -1,6 +1,9 @@
 name: Alpha Windows test and build
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
 permissions:
   contents: read
 jobs:
@@ -33,6 +36,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Source smoke test failed' }
           if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Source lifecycle failed' }
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Source navigation marker missing' }
+          if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial source backup missing' }
       - name: Compile portable executable
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster alpha_main.py
       - name: Compiled startup and navigation
@@ -44,6 +48,7 @@ jobs:
           if ($proc.ExitCode -ne 0) { throw "Executable smoke failed: $($proc.ExitCode)" }
           if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Compiled lifecycle failed' }
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Compiled navigation marker missing' }
+          if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial compiled backup missing' }
           $hash = (Get-FileHash -Algorithm SHA256 dist/WoTQuartermaster.exe).Hash.ToLower()
           "$hash  WoTQuartermaster.exe" | Set-Content -Encoding ascii dist/WoTQuartermaster.exe.sha256
           Copy-Item resolved-build-dependencies.txt dist/
