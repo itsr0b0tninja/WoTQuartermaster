@@ -1,0 +1,196 @@
+"""Read-only Alpha Connector installation and bounded local snapshot ingestion."""
+from __future__ import annotations
+import hashlib, json, math, os, re, sys, time, zipfile, io, tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from uuid import uuid4
+from .foundation import game_candidate
+from .backups import unsafe
+from . import updater
+
+VERSION='0.1.0'
+MOD='wot_companion_connector.wotmod'
+MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
+REGIONS=('eu','na','asia')
+MAX=8*1024*1024
+HEX24=re.compile(r'[a-f0-9]{24}\Z')
+HEX32=re.compile(r'[a-f0-9]{32}\Z')
+PATCH=re.compile(r'\d+\.\d+\.\d+\.\d+\Z')
+
+def read_bytes(p,limit=MAX):
+    if unsafe(p) or not p.is_file():raise ValueError('Expected regular local file')
+    with p.open('rb') as f:b=f.read(limit+1)
+    if len(b)>limit:raise ValueError('File too large')
+    return b
+
+def obj(raw):
+    def pairs(seq):
+        d={}
+        for k,v in seq:
+            if k in d:raise ValueError('Duplicate JSON key')
+            d[k]=v
+        return d
+    def bad(v):raise ValueError('Non-finite JSON')
+    return json.loads(raw,object_pairs_hook=pairs,parse_constant=bad)
+
+def game_patch(game):
+    p=game_candidate(game)
+    if p is None:raise ValueError('Select valid game folder')
+    root=ET.fromstring(read_bytes(p/'version.xml',256*1024))
+    for el in root.iter():
+        if el.tag.lower() in ('version','versionname','clientversion') and el.text:
+            m=re.search(r'\d+\.\d+\.\d+\.\d+',el.text)
+            if m:return m.group()
+    raise ValueError('Game patch not detected')
+
+def bundle():
+    p=Path(getattr(sys,'_MEIPASS',Path(__file__).resolve().parents[2]))/'connector'/MOD
+    raw=read_bytes(p,1024*1024)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        if z.namelist()!=[MEMBER] or z.getinfo(MEMBER).file_size>1024*1024 or z.testzip() is not None:raise ValueError('Invalid bundled Connector')
+        b=z.read(MEMBER)
+        if b[:4]!=b'\x03\xf3\r\n' or b'0.1.0' not in b:raise ValueError('Incorrect Connector bytecode')
+    return raw
+
+def atomic_bytes(path,raw):
+    if unsafe(path):raise ValueError('Unsafe destination')
+    fd,tmp=tempfile.mkstemp(dir=path.parent,prefix='.qm-')
+    try:
+        with os.fdopen(fd,'wb') as f:f.write(raw);f.flush();os.fsync(f.fileno())
+        os.replace(tmp,path)
+    finally:Path(tmp).unlink(missing_ok=True)
+
+def positive(v):return type(v) is int and v>0
+def amount(v):return type(v) is int and v>=0
+def text(v,n=160):return isinstance(v,str) and 0<len(v)<=n and v.isprintable()
+
+class Connector:
+    def __init__(self,root,player,log):
+        self.root=Path(root);self.player=player;self.log=log
+        self.folder=self.root/'cache'/'connector';self.meta=self.root/'components'/'connector.json'
+        self.scope=None;self.last=None;self.state=None;self.retired=set()
+    def metadata(self):
+        if not self.meta.exists():return None
+        m=obj(read_bytes(self.meta,16384))
+        if not isinstance(m,dict) or set(m)!={'game','patch','region','installation','sha256','version'} or m['region'] not in REGIONS or not HEX32.fullmatch(m['installation']) or not PATCH.fullmatch(m['patch']) or not re.fullmatch('[a-f0-9]{64}',m['sha256']):raise ValueError('Invalid Connector installation metadata')
+        return m
+    def install(self,game,region,cancel):
+        if region not in REGIONS:raise ValueError('Choose the actual account region')
+        if not updater.game_closed():raise ValueError('Close World of Tanks before installing')
+        game=game_candidate(game)
+        if game is None:raise ValueError('Select a valid game folder')
+        patch=game_patch(game);folder=game/'mods'/patch
+        if unsafe(game/'mods') or unsafe(folder) or not folder.is_dir():raise ValueError('Current mods folder unavailable')
+        raw=bundle();target=folder/MOD;ini=folder/'connector.ini'
+        # Same legacy module name: refuse duplicate copies under another filename.
+        for p in folder.glob('*.wotmod'):
+            if p==target:continue
+            if unsafe(p):raise ValueError('Unsafe mod path')
+            try:
+                with zipfile.ZipFile(p) as z:
+                    if MEMBER in z.namelist():raise ValueError('Another copy of the Connector is installed: '+p.name)
+            except zipfile.BadZipFile:continue
+        old={}
+        for p in (target,ini,self.meta):
+            if unsafe(p):raise ValueError('Unsafe installation path')
+            old[p]=read_bytes(p,1024*1024) if p.exists() else None
+        if unsafe(self.folder):raise ValueError('Unsafe Connector cache')
+        self.folder.mkdir(exist_ok=True)
+        token=uuid4().hex
+        config=('[Connector]\nalpha_path='+str(self.folder)+'\nregion='+region+'\ninstallation='+token+'\n').encode('utf-8')
+        m=dict(game=str(game),patch=patch,region=region,installation=token,sha256=hashlib.sha256(raw).hexdigest(),version=VERSION)
+        backup=self.root/'backups'/('connector-'+token);backup.mkdir()
+        for p,b in old.items():
+            if b is not None:atomic_bytes(backup/('previous-installation.json' if p==self.meta else p.name),b)
+        if cancel.is_set() or not updater.game_closed():raise ValueError('Installation cancelled or game running')
+        changed=[]
+        try:
+            for p,b in ((ini,config),(target,raw),(self.meta,json.dumps(m,sort_keys=True).encode())):
+                atomic_bytes(p,b);changed.append(p)
+            if read_bytes(target)!=raw or read_bytes(ini)!=config:raise ValueError('Installation readback failed')
+        except Exception:
+            for p in reversed(changed):
+                if old[p] is None:p.unlink(missing_ok=True)
+                else:atomic_bytes(p,old[p])
+            raise
+        self.log.normal('Connector','INSTALL_COMPLETE','Read-only Connector installed',component_version=VERSION)
+        return m
+    def disconnect(self):
+        with self.player.lock:
+            if self.scope==self.player.active:self.player.active=None
+        self.scope=None
+    def report(self,state,**kw):
+        if state!=self.state:
+            self.log.normal('Connector','CONNECTION_STATE',state,component_version=VERSION)
+            self.state=state
+        return dict(state=state,**kw)
+    def poll(self,game,cancel,now=None):
+        try:
+            return self._poll(game,cancel,time.time() if now is None else now)
+        except Exception as exc:
+            self.disconnect()
+            if self.state!='Invalid or unavailable data':self.log.error('Connector','SNAPSHOT_REJECTED','Connector data rejected; database preserved',exception=exc)
+            return self.report('Invalid or unavailable data')
+    def _poll(self,game,cancel,now):
+        m=self.metadata()
+        if m is None:self.disconnect();return self.report('Not installed')
+        if not game or game_candidate(game)!=Path(m['game']):self.disconnect();return self.report('Game folder changed — reinstall Connector')
+        patch=game_patch(game)
+        if patch!=m['patch']:self.disconnect();return self.report('Game patch changed — reinstall Connector')
+        path=Path(game)/'mods'/patch/MOD
+        if not path.exists() or m['version']!=VERSION or hashlib.sha256(read_bytes(path,1024*1024)).hexdigest()!=m['sha256']:
+            self.disconnect();return self.report('Connector missing or different version — reinstall')
+        p=self.folder/'connector.json'
+        if unsafe(self.folder):raise ValueError('Unsafe cache')
+        if not p.exists():self.disconnect();return self.report('Installed — waiting for game')
+        s=obj(read_bytes(p))
+        if not isinstance(s,dict) or type(s.get('schema')) is not int or s.get('schema')!=1 or s.get('connector_version')!=VERSION or s.get('installation')!=m['installation'] or s.get('region')!=m['region'] or s.get('game_version')!=patch:
+            self.disconnect();return self.report('Waiting for current Connector session')
+        heartbeat=s.get('heartbeat_at')
+        if type(heartbeat) not in (int,float) or not math.isfinite(heartbeat) or not -5<=now-heartbeat<=25:
+            self.disconnect();return self.report('Disconnected — no recent heartbeat')
+        if not isinstance(s.get('session'),str) or not HEX32.fullmatch(s['session']) or not positive(s.get('revision')):raise ValueError('Invalid session')
+        marker=(s['installation'],s['session'])
+        if self.last and self.last[:2]!=marker:
+            self.retired.add(self.last[:2])
+        if marker in self.retired:raise ValueError('Retired session')
+        if self.last and self.last[:2]==marker and s['revision']<self.last[2]:raise ValueError('Out-of-order snapshot')
+        if s.get('status')!='garage':
+            self.last=(*marker,s['revision']);self.disconnect()
+            return self.report({'starting':'Starting','stopped':'Game closed','outside_garage':'Outside garage','waiting_for_sync':'Waiting for account synchronisation','error':'Game collection failed'}.get(s.get('status'),'Unknown game state'))
+        key=s.get('account');data=s.get('data');errors=s.get('field_errors')
+        if not isinstance(key,str) or not HEX24.fullmatch(key) or not isinstance(data,dict) or not isinstance(errors,dict):raise ValueError('Missing account identity')
+        balances={k:data.get(k) for k in ('credits','gold','bonds','free_xp')}
+        if any(v is not None and not amount(v) for v in balances.values()):raise ValueError('Invalid balances')
+        selected=data.get('selected_tank')
+        if selected is not None and (not isinstance(selected,dict) or not positive(selected.get('tank_id'))):raise ValueError('Invalid selected vehicle')
+        rows=data.get('garage')
+        if rows is not None:
+            if not isinstance(rows,list) or len(rows)>5000:raise ValueError('Invalid garage')
+            ids=set()
+            for v in rows:
+                if not isinstance(v,dict) or not positive(v.get('inventory_id')) or not positive(v.get('tank_id')) or v['inventory_id'] in ids:raise ValueError('Invalid garage row')
+                ids.add(v['inventory_id'])
+                for k in ('tier','nation_id','combat_xp'):
+                    if v.get(k) is not None and not amount(v[k]):raise ValueError('Invalid vehicle field')
+                if v.get('name') is not None and not text(v['name'],512):raise ValueError('Invalid vehicle name')
+        if cancel.is_set():return self.report('Collection cancelled')
+        if self.scope is None or (self.scope.region,self.scope.account,self.scope.session)!=(m['region'],key,s['session']):
+            self.scope=self.player.activate(m['region'],key,s['session'])
+            self.log.normal('Connector','ACCOUNT_CONNECTED','Account recognised in configured region')
+        records=[]
+        for k,v in balances.items():
+            if v is not None:records.append(('finance',k,v,'verified'))
+        if rows is not None:
+            records.append(('garage','inventory',rows,'unverified' if any(v.get('field_errors') for v in rows) else 'verified'))
+        if 'selected_tank' not in errors:
+            records.append(('garage','selected',selected,'unverified' if any(k in errors for k in ('tank_name','tank_tier','combat_xp')) else 'verified'))
+        changed=[]
+        for kind,k,v,q in records:
+            prev=self.player.read(self.scope,kind,k)
+            if prev is None or prev['value']!=v or prev['quality']!=q:changed.append((kind,k,v,q))
+        if changed:
+            self.player.write(self.scope,self.player.revision(self.scope),changed)
+            self.log.debug('Connector','SNAPSHOT_SAVED',f'{len(changed)} changed account records persisted')
+        self.last=(*marker,s['revision'])
+        return self.report('Connected — garage' if rows is not None and not errors and not any(v.get('field_errors') for v in rows) else 'Connected — partial data',balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'])

@@ -1,0 +1,52 @@
+import json,tempfile,threading,time,unittest
+from pathlib import Path
+from unittest.mock import patch
+from src.core.foundation import Paths
+from src.core.database import PlayerDB
+from src.core.diagnostics import Diagnostics
+from src.core.connector import Connector,MOD,VERSION
+
+class ConnectorTests(unittest.TestCase):
+    def setUp(self):
+        t=tempfile.TemporaryDirectory();self.addCleanup(t.cleanup)
+        self.root=Paths(Path(t.name)/'portable').prepare().root
+        self.game=Path(t.name)/'game';self.game.mkdir();(self.game/'WorldOfTanks.exe').touch()
+        (self.game/'version.xml').write_text('<root><version>2.4.2.1</version></root>')
+        self.mods=self.game/'mods'/'2.4.2.1';self.mods.mkdir(parents=True)
+        self.db=PlayerDB(self.root);self.log=Diagnostics(self.root/'logs');self.addCleanup(self.log.close)
+        self.c=Connector(self.root,self.db,self.log);self.cancel=threading.Event()
+        with patch('src.core.connector.bundle',return_value=b'test connector'),patch('src.core.updater.game_closed',return_value=True):
+            self.m=self.c.install(self.game,'eu',self.cancel)
+        self.now=time.time()
+        self.s=dict(schema=1,connector_version=VERSION,installation=self.m['installation'],region='eu',game_version='2.4.2.1',session='a'*32,revision=1,heartbeat_at=self.now,status='garage',account='b'*24,data=dict(credits=100,free_xp=5,gold=0,bonds=0,garage=[dict(inventory_id=1,tank_id=2,name='Synthetic',tier=3,nation_id=0,combat_xp=10,field_errors={})],selected_tank=None),field_errors={})
+    def poll(self):
+        (self.c.folder/'connector.json').write_text(json.dumps(self.s))
+        return self.c.poll(str(self.game),self.cancel,self.now)
+    def test_sync_and_idempotence(self):
+        self.assertEqual(self.poll()['state'],'Connected — garage')
+        a=self.db.active;r=self.db.revision(a)
+        self.assertEqual(self.db.read(a,'finance','credits')['value'],100)
+        self.assertEqual(self.db.read(a,'garage','inventory')['value'][0]['tank_id'],2)
+        self.s['revision']+=1;self.poll();self.assertEqual(self.db.revision(a),r)
+        self.s['data']['credits']=200;self.s['revision']+=1;self.poll()
+        self.assertEqual(self.db.read(a,'finance','credits')['value'],200)
+    def test_switch_and_stale(self):
+        self.poll();a=self.db.active
+        self.s['account']='c'*24;self.s['revision']+=1;self.s['data']['credits']=20;self.poll()
+        self.assertEqual(self.db.status()['accounts'],2)
+        with self.assertRaises(ValueError):self.db.read(a,'finance','credits')
+        self.s['heartbeat_at']-=60;self.assertIn('Disconnected',self.poll()['state']);self.assertIsNone(self.db.active)
+        self.s['heartbeat_at']=self.now;self.s['account']='b'*24;self.s['revision']+=1;self.s['data']['credits']=None;self.poll()
+        self.assertEqual(self.db.read(self.db.active,'finance','credits')['value'],100)
+    def test_reject_bad_install_and_snapshot(self):
+        self.s['installation']='f'*32;self.assertIn('Waiting',self.poll()['state']);self.assertEqual(self.db.status()['accounts'],0)
+        self.s['installation']=self.m['installation'];self.s['data']['credits']=-5
+        self.assertIn('Invalid',self.poll()['state']);self.assertEqual(self.db.status()['accounts'],0)
+    def test_game_running_blocks_install(self):
+        with patch('src.core.updater.game_closed',return_value=False):
+            with self.assertRaises(ValueError):self.c.install(self.game,'eu',self.cancel)
+        self.assertEqual((self.mods/MOD).read_bytes(),b'test connector')
+    def test_stopped_and_restarted(self):
+        self.poll();self.s['status']='stopped';self.s['revision']+=1;self.assertEqual(self.poll()['state'],'Game closed')
+        self.s['session']='d'*32;self.s['revision']=1;self.s['status']='garage';self.assertIn('Connected',self.poll()['state'])
+        self.s['session']='a'*32;self.assertIn('Invalid',self.poll()['state'])
