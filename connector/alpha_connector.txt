@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.0'
+VERSION = '0.1.1'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -90,6 +90,15 @@ def name_text(value):
     return text_type(value)
 
 
+def boolean(value):
+    if not isinstance(value,bool):
+        raise ValueError('Expected boolean')
+    return value
+
+def vehicle_xp(stats,cd):
+    # Do not turn an absent cache entry into confirmed zero XP.
+    return number(stats.vehiclesXPs[cd])
+
 def collect(cache, current):
     stats = cache.items.stats
     errors = {}
@@ -97,9 +106,8 @@ def collect(cache, current):
     for key, attr in [('credits', 'credits'), ('gold', 'gold'),
                       ('bonds', 'crystal'), ('free_xp', 'freeXP')]:
         data[key] = field(stats, attr, number, errors, key)
-    data['premium'] = field(stats, 'isPremium', bool, errors, 'premium')
-    data['premium_expiry'] = field(stats, 'activePremiumExpiryTime', number,
-                                   errors, 'premium_expiry')
+    data['premium'] = field(stats, 'isPremium', boolean, errors, 'premium')
+    data['premium_expiry'] = None if data['premium'] is False else field(stats, 'activePremiumExpiryTime', number, errors, 'premium_expiry')
     data['selected_tank'] = None
     try:
         if current.isPresent():
@@ -108,7 +116,7 @@ def collect(cache, current):
                     'name': field(veh, 'userName', name_text, errors, 'tank_name'),
                     'tier': field(veh, 'level', number, errors, 'tank_tier')}
             try:
-                tank['combat_xp'] = number(stats.vehiclesXPs[tank['tank_id']])
+                tank['combat_xp'] = vehicle_xp(stats,tank['tank_id'])
             except Exception as exc:
                 errors['combat_xp'] = type(exc).__name__
                 tank['combat_xp'] = None
@@ -168,14 +176,345 @@ def garage(items):
         row={'inventory_id':number(inv_id),'tank_id':number(veh.intCD)}
         for key,attr,convert in [('name','userName',name_text),('tier','level',number),('nation_id','nationID',number)]:
             row[key]=field(veh,attr,convert,errors,key)
-        row['combat_xp']=field(items.stats,'vehiclesXPs',lambda x:number(x[veh.intCD]),errors,'combat_xp')
+        row['combat_xp']=field(items.stats,'vehiclesXPs',lambda x:vehicle_xp(items.stats,veh.intCD),errors,'combat_xp')
         row['field_errors']=errors
         rows.append(row)
     return rows
 
+def plain(value, depth=0):
+    if depth > 16:
+        raise ValueError('Data nesting limit')
+    if value is None or isinstance(value, (bool, float) + integer_types):
+        return value
+    if isinstance(value, (text_type, bytes)):
+        if len(value)>4096:raise ValueError('Text limit')
+        return name_text(value)
+    if hasattr(value, '_asdict'):
+        return plain(value._asdict(), depth+1)
+    if isinstance(value, dict):
+        if len(value)>20000:raise ValueError('Collection limit')
+        return {name_text(k): plain(v, depth+1) for k, v in value.items()}
+    if isinstance(value, (tuple, list, set, frozenset)):
+        seq = sorted(value, key=lambda x: name_text(x)) if isinstance(value, (set, frozenset)) else value
+        if len(seq)>20000:raise ValueError('Collection limit')
+        return [plain(v, depth+1) for v in seq]
+    raise TypeError('Unsupported value: ' + type(value).__name__)
+
+
+class Unavailable(Exception):
+    pass
+
+
+class Probe(object):
+    def __init__(self):
+        self.errors = {}
+        self.checked = 0
+        self.details = {}
+
+    def get(self, label, fn):
+        self.checked += 1
+        try:
+            value = plain(fn())
+            json.dumps(value, allow_nan=False)
+            return value
+        except Exception as exc:
+            if len(self.errors)>=256:label='additional_errors'
+            self.errors[label] = type(exc).__name__
+            self.details[label] = {'status': 'unavailable' if isinstance(exc, (Unavailable, AttributeError)) else 'error', 'exception': type(exc).__name__, 'field': label}
+            return None
+
+    def attrs(self, obj, names, prefix):
+        return {name: self.get(prefix + '.' + name, lambda n=name: getattr(obj, n)) for name in names.split()}
+
+
+def item_row(item, p, path):
+    if item is None:
+        return None
+    return p.attrs(item, 'intCD userName itemTypeID', path)
+
+
+def skill_row(skill, p, path):
+    if skill is None:
+        return None
+    if isinstance(skill, (text_type, bytes)):
+        return {'name': name_text(skill)}
+    return p.attrs(skill, 'name level', path)
+
+
+def crew_row(tm, p, path):
+    row = p.attrs(tm, 'invID fullUserName nationID role combinedRoles vehicleInvID vehicleSlotIdx isInTank isDismissed roleLevel skillsLevels skillsCount maxSkillsCount newSkillsCount newFreeSkillsCount selectedFreeSkillsCount freeSkillsNames bonusSkillsCountByRole bonusSkillsLevels bonusSlotsLevels newBonusSkillsCountByRole currentVehicleSkillsEfficiency', path)
+    row['native_vehicle_id'] = p.get(path+'.native_vehicle_id', lambda: tm.vehicleNativeDescr.type.compactDescr)
+    row['free_crew_xp'] = p.get(path+'.free_crew_xp', lambda: tm.descriptor.freeXP)
+    row['skills_efficiency'] = p.get(path+'.skills_efficiency', lambda: tm.descriptor.skillsEfficiency)
+    row['next_skill_xp_cost'] = p.get(path+'.next_skill_xp_cost', lambda: tm.getNextSkillXpCost())
+    row['skills'] = p.get(path+'.skills', lambda: [skill_row(s,p,path+'.skills.%d'%i) for i,s in enumerate(tm.skills)])
+    row['bonus_skills'] = p.get(path+'.bonus_skills', lambda: {role:[skill_row(s,p,path+'.bonus_skills.%s.%d'%(role,i)) for i,s in enumerate(seq)] for role,seq in tm.bonusSkills.items()})
+    return row
+
+
+def installed(veh, attr, p, path):
+    slots = getattr(veh, attr).installed
+    out = []
+    for i in range(len(slots)):
+        item = slots[i]
+        row = item_row(item, p, path+'.%d'%i)
+        if row is not None:
+            row['slot_index'] = i
+            if attr == 'shells':
+                row['count'] = p.get(path+'.%d.count'%i, lambda: item.count)
+        out.append(row)
+    return out
+
+
+def garage_rows(items, p):
+    rows = []
+    for inv_id in owned_ids(items):
+        path = 'vehicle.%s'%inv_id
+        def one():
+            veh = items.getVehicle(inv_id)
+            row = p.attrs(veh, 'intCD invID userName name level nationID type isElite isPremium isRented isPurchased isUnlocked isLocked', path)
+            row['combat_xp'] = p.get(path+'.combat_xp', lambda: vehicle_xp(items.stats,veh.intCD))
+            row['modules'] = {a:p.get(path+'.'+a, lambda a=a:item_row(getattr(veh,a),p,path+'.'+a)) for a in ('gun','turret','engine','chassis','radio','fuelTank')}
+            for a in ('optDevices','shells','consumables','battleBoosters'):
+                row[a] = p.get(path+'.'+a, lambda a=a:installed(veh,a,p,path+'.'+a))
+            row['crew_slots'] = p.get(path+'.crew_slots', lambda:[{'slot':s,'crew_id':tm.invID if tm else None} for s,tm in veh.crew])
+            row['unlock_edges'] = p.get(path+'.unlock_edges', lambda:veh.descriptor.type.unlocksDescrs)
+            row['ammo_capacity'] = p.get(path+'.ammo_capacity', lambda:veh.descriptor.gun.maxAmmo)
+            row['shells_layout'] = p.get(path+'.shells_layout', lambda:[{'intCD':s.intCD,'count':s.count} for s in veh.shells.layout if s is not None])
+            row['purchase_price'] = p.get(path+'.purchase_price', lambda:{k: getattr(veh.buyPrices.itemPrice.price,k) for k in ('credits','gold','crystal')})
+            row['resale_price'] = p.get(path+'.resale_price', lambda:money_row(veh.sellPrices.itemPrice.price))
+            row['personal_discount_price'] = p.get(path+'.personal_discount_price', lambda: None if veh.getPersonalDiscountPrice() is None else {k:getattr(veh.getPersonalDiscountPrice(),k) for k in ('credits','gold','crystal')})
+            return row
+        rows.append({'inventory_id':inv_id,'vehicle':p.get(path,one)})
+    return rows
+
+
+def account_extra(items,p):
+    out = p.attrs(items.stats, 'eventCoin bpcoin equipCoin postProgressionXP vehicleSlots tankmenBerthsCount totalPremiumExpiryTime freeTankmenLeft vehicleSellsLeft freeVehiclesLeft', 'stats')
+    out['free_vehicle_slots'] = p.get('free_vehicle_slots', lambda:items.inventory.getFreeSlots(items.stats.vehicleSlots))
+    out['free_barracks_slots'] = p.get('free_barracks_slots', lambda:items.freeTankmenBerthsCount())
+    return out
+
+
+def research(items,p):
+    from gui.shared.gui_items import GUI_ITEM_TYPE
+    from items import getTypeOfCompactDescr
+    ids = p.get('unlocks', lambda:sorted(items.stats.unlocks))
+    out = {'unlocked_item_ids':ids,'initial_unlocks':p.get('initial_unlocks',lambda:items.stats.initialUnlocks),'vehicle_xp':p.get('vehicle_xp',lambda:items.stats.vehiclesXPs)}
+    out['unlocked_vehicle_ids'] = p.get('unlocked_vehicle_ids',lambda:[i for i in ids if getTypeOfCompactDescr(i)==GUI_ITEM_TYPE.VEHICLE])
+    out['unlocked_module_ids'] = p.get('unlocked_module_ids',lambda:[i for i in ids if getTypeOfCompactDescr(i) in GUI_ITEM_TYPE.VEHICLE_MODULES])
+    return out
+
+
+def crew_rows(items,p):
+    members=items.getInventoryTankmen()
+    if len(members)>10000:raise ValueError('Crew limit')
+    return {name_text(i):p.get('crew.%s'%i,lambda:crew_row(tm,p,'crew.%s'%i)) for i,tm in members.items()}
+
+
+def money_row(m):
+    if m is None:
+        return None
+    return {k:m.get(k) for k in ('credits','gold','crystal','eventCoin','bpcoin','equipCoin')}
+
+
+def price_row(item,p,path):
+    row = item_row(item,p,path)
+    if row is None:
+        raise Unavailable('Item not found')
+    row['item_type_name'] = p.get(path+'.item_type_name',lambda:item.itemTypeName)
+    row['inventory_count'] = p.get(path+'.inventory_count',lambda:item.inventoryCount)
+    row['buy'] = p.get(path+'.buy',lambda:money_row(item.buyPrices.itemPrice.price))
+    row['default_buy'] = p.get(path+'.default_buy',lambda:money_row(item.buyPrices.itemPrice.defPrice))
+    row['sell'] = p.get(path+'.sell',lambda:money_row(item.sellPrices.itemPrice.price))
+    return row
+
+
+def inventory_stock(items,name):
+    from gui.shared.gui_items import GUI_ITEM_TYPE as T
+    if name=='BATTLE_BOOSTER':
+        from gui.shared.utils.requesters import vehicle_items_getter
+        raw=items.inventory.getItems(T.EQUIPMENT)
+        if not isinstance(raw,dict):
+            raise Unavailable('Shared equipment inventory absent')
+        ids=set(vehicle_items_getter.getItemsIterator(items.shop.getItemsData(),itemTypeID=T.BATTLE_BOOSTER,onlyWithPrices=False))
+        if not ids:
+            raise Unavailable('Battle booster identities absent')
+        return {cd:count for cd,count in raw.items() if cd in ids}
+    return items.inventory.getItems(getattr(T,name))
+
+
+def depot(items,p):
+    from gui.shared.gui_items import GUI_ITEM_TYPE as T
+    from constants import CustomizationInvData
+    out = {}
+    for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS CREW_SKINS CUSTOMIZATION DEMOUNT_KIT RECERTIFICATION_FORM MENTORING_LICENSE LOOT_BOX'.split():
+        def one():
+            typ = getattr(T,name)
+            if name == 'CUSTOMIZATION':
+                raw = items.inventory.getCacheValue(typ)
+                if raw is not None:
+                    raw = raw.get(CustomizationInvData.ITEMS,{})
+            else:
+                raw = inventory_stock(items,name)
+            if raw is None:
+                raise Unavailable('Inventory category absent from synced cache')
+            return raw
+        out[name] = p.get(name,one)
+    return out
+
+
+def depot_details(items,p):
+    from gui.shared.gui_items import GUI_ITEM_TYPE as T
+    out = {}
+    # Enrich only actual stock, not every possible item in the shop.
+    for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS'.split():
+        def one():
+            raw = inventory_stock(items,name)
+            if raw is None:
+                raise Unavailable('Inventory category absent')
+            rows = {}
+            for cd,count in raw.items():
+                if not isinstance(cd,integer_types) or not isinstance(count,integer_types) or count <= 0:
+                    continue
+                rows[cd] = {'count':count,'item':p.get(name+'.%s'%cd,lambda cd=cd:price_row(items.getItemByCD(cd),p,name+'.%s'%cd))}
+            return rows
+        out[name] = p.get(name,one)
+    return out
+
+
+def goodies(items,p):
+    return {'goodies':p.get('goodies',lambda:items.goodies.goodies),'active_clan_reserves':p.get('clan_reserves',lambda:items.goodies.getActiveClanReserves())}
+
+
+def blueprints(items,p):
+    b = items.blueprints
+    return {'available':p.get('available',lambda:b.isBlueprintsAvailable()),'universal_fragments':p.get('universal',lambda:b.getIntelligenceCount()),'national_fragments':p.get('national',lambda:b.getAllNationalFragmentsData()),'has_fragments':p.get('has_fragments',lambda:b.hasBlueprintsOrFragments()),'fragment_cache':p.get('fragment_cache',lambda:b.getCacheValue('cache'))}
+
+
+def shop_discounts(items,p):
+    out = {}
+    out['vehicle_discount_ids'] = p.get('vehicle_discount_ids',lambda:sorted(items.shop.getVehicleDiscountDescriptions().keys()))
+    # Definitions are not entitlements. Export the account's actual active subset.
+    def personal():
+        rows = {}
+        for key,d in items.shop.personalVehicleDiscounts.items():
+            rows[key] = p.get('discount.%s'%key,lambda d=d:{'target':d.target,'resource':d.resource})
+        return rows
+    out['personal_vehicle_discounts'] = p.get('personal_vehicle_discounts',personal)
+    return out
+
+
+def progression(items,p):
+    from gui.shared.gui_items import GUI_ITEM_TYPE as T
+    from items import getTypeOfCompactDescr
+    unlocks = set(items.stats.unlocks)
+    defaults = set(items.stats.initialUnlocks)
+    out = {'additional_unlock_ids':sorted(unlocks-defaults),'initial_unlock_ids':sorted(defaults),'owned_vehicle_paths':{}}
+    # Read only direct research edges from each owned tank; the full tree is a desktop catalogue task.
+    for inv in owned_ids(items):
+        def one():
+            veh = items.getVehicle(inv)
+            path = 'vehicle.%s'%veh.intCD
+            rows = []
+            for edge in veh.descriptor.type.unlocksDescrs:
+                if len(edge)<2:
+                    continue
+                xp,cd = edge[:2]
+                row = {'target_id':cd,'xp_raw':xp,'raw_edge':list(edge),'prerequisite_ids':list(edge[2:]),'unlocked':cd in unlocks,'default_unlock':cd in defaults,'prerequisite_unlocked':{i:i in unlocks for i in edge[2:]}}
+                def detail():
+                    item = items.getItemByCD(cd)
+                    d = price_row(item,p,path+'.target.%s'%cd)
+                    if getTypeOfCompactDescr(cd)==T.VEHICLE:
+                        d['tier'] = p.get(path+'.tier.%s'%cd,lambda:item.level)
+                        d['personal_discount_price'] = p.get(path+'.personal.%s'%cd,lambda:money_row(items.shop.getPersonalVehicleDiscountPrice(cd)))
+                        d['blueprint_discount_pct'] = p.get(path+'.blueprint.%s'%cd,lambda:items.blueprints.getBlueprintDiscount(cd,item.level))
+                        d['blueprint_adjusted_xp'] = p.get(path+'.blueprint_xp.%s'%cd,lambda:items.blueprints.calculateCost(xp,d['blueprint_discount_pct']) if d['blueprint_discount_pct'] is not None else None)
+                    return d
+                row['target'] = p.get(path+'.target.%s'%cd,detail)
+                rows.append(row)
+            return {'vehicle_id':veh.intCD,'combat_xp':p.get(path+'.combat_xp',lambda:vehicle_xp(items.stats,veh.intCD)),'edges':rows}
+        out['owned_vehicle_paths'][inv] = p.get('inventory.%s'%inv,one)
+    return out
+
+
+def specialist_stock(items,name):
+    mapping={'DEMOUNT_KIT':'demountKits','RECERTIFICATION_FORM':'recertificationForms','MENTORING_LICENSE':'mentoringLicenses'}
+    if name not in mapping:
+        return _inventory_stock_005(items,name)
+    if not items.goodies.isSynced() or not items.shop.isSynced():
+        raise Unavailable('Goodies/shop not synced')
+    definitions=getattr(items.shop,mapping[name])
+    owned=items.goodies.goodies
+    if not isinstance(definitions,dict) or not isinstance(owned,dict):
+        raise Unavailable('Goodie data unavailable')
+    # Empty result valid only with known definitions, not an unsupported API.
+    if not definitions:
+        raise Unavailable('No specialist goodie definitions')
+    return {k:int(v.count) for k,v in owned.items() if k in definitions and v.count>0}
+
+
+def training_costs(items,p):
+    return p.attrs(items.shop,'tankmanCost changeRoleCost freeXPToTManXPRate dropSkillsCost','shop')
+
+
+
+# Only account-dependent sections. No catalogue, shop-wide or configuration audit.
+_inventory_stock_005=inventory_stock
+inventory_stock=specialist_stock
+def owned_ids(items):
+    ids=list(items.inventory.getInvIDsIterator())
+    if len(ids)>5000:raise ValueError('Garage limit')
+    return sorted(ids)
+
+SECTIONS=(
+    ('account_extra',account_extra,('stats','inventory')),
+    ('research',research,('stats',)),
+    ('configurations',garage_rows,('inventory','stats')),
+    ('crew',crew_rows,('inventory',)),
+    ('depot',depot,('inventory',)),
+    ('depot_details',depot_details,('inventory','shop')),
+    ('blueprints',blueprints,('blueprints',)),
+    ('progression',progression,('inventory','stats','shop','blueprints')),
+    ('discounts',shop_discounts,('shop',)),
+    ('training_costs',training_costs,('shop',)),
+)
+
+def sample_section(items,entry):
+    label,fn,required=entry
+    p=Probe()
+    start=time.time()
+    def run():
+        for name in required:
+            if not getattr(items,name).isSynced():raise Unavailable('Requester not synced')
+        return fn(items,p)
+    data=p.get(label,run)
+    # Bound each cached section before publishing; never silently truncate.
+    if data is not None:
+        try:
+            if len(json.dumps(data,ensure_ascii=True,allow_nan=False))>450000:
+                raise ValueError('Section exceeds bounded snapshot capacity')
+        except Exception as exc:
+            data=None;p.errors[label]=type(exc).__name__
+    return dict(status='unavailable' if data is None else ('partial' if p.errors else 'ok'),data=data,errors=p.errors,sampled_at=time.time(),elapsed_ms=int((time.time()-start)*1000))
+
+class SectionCycle(object):
+    def __init__(self):
+        self.reset()
+    def reset(self):
+        self.account=None;self.index=0;self.sections={}
+    def sample(self,items,account):
+        if account!=self.account:
+            self.reset();self.account=account
+        entry=SECTIONS[self.index]
+        self.sections[entry[0]]=sample_section(items,entry)
+        self.index=(self.index+1)%len(SECTIONS)
+        return self.sections
+
+
 class Connector(object):
     def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0
+        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle()
     def publish(self,status,account=None,data=None,errors=None):
         dest,region,token,version=self.cfg
         self.revision+=1
@@ -187,17 +526,19 @@ class Connector(object):
             from helpers import dependency,isPlayerAccount
             from skeletons.gui.shared import IItemsCache
             from CurrentVehicle import g_currentVehicle
-            if not isPlayerAccount():self.publish('outside_garage')
+            if not isPlayerAccount():self.cycle.reset();self.publish('outside_garage')
             else:
                 cache=dependency.instance(IItemsCache)
-                if cache is None or cache.waitForSync or not cache.isSynced():self.publish('waiting_for_sync')
+                if cache is None or cache.waitForSync or not cache.isSynced():self.cycle.reset();self.publish('waiting_for_sync')
                 else:
                     key=account_key(BigWorld.player())
                     data,errors=collect(cache,g_currentVehicle)
                     try:data['garage']=garage(cache.items)
                     except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
+                    data['sections']=self.cycle.sample(cache.items,key)
                     self.publish('garage',key,data,errors)
         except Exception as exc:
+            self.cycle.reset()
             try:self.publish('error',errors={'collection':type(exc).__name__})
             except Exception:pass
             log('Collection failed: '+type(exc).__name__)

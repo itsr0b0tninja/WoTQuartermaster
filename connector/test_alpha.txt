@@ -15,8 +15,40 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.0' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.1' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
 print('CONNECTOR_PY27_OK')
+
+# Read-only fixture exercises actual legacy projections, not just transport.
+items.stats.isSynced=lambda:True
+items.inventory.isSynced=lambda:True
+for name in 'eventCoin bpcoin equipCoin postProgressionXP vehicleSlots tankmenBerthsCount totalPremiumExpiryTime freeTankmenLeft vehicleSellsLeft freeVehiclesLeft'.split():
+    setattr(items.stats,name,5)
+items.inventory.getFreeSlots=lambda n:2
+items.freeTankmenBerthsCount=lambda:3
+sample=m.sample_section(items,m.SECTIONS[0])
+assert sample['status']=='ok' and sample['data']['free_vehicle_slots']==2
+cycle=m.SectionCycle()
+assert 'account_extra' in cycle.sample(items,'a')
+assert 'research' in cycle.sample(items,'a')
+assert cycle.sample(items,'b').keys()==['account_extra']
+assert cycle.account=='b'
+items.stats.vehiclesXPs={}
+assert m.garage(items)[0]['combat_xp'] is None
+assert 'combat_xp' in m.garage(items)[0]['field_errors']
+items.inventory.isSynced=lambda:False
+assert m.sample_section(items,m.SECTIONS[0])['status']=='unavailable'
+items.inventory.isSynced=lambda:True
+tm=X();tm.invID=11;tm.fullUserName='Synthetic';tm.nationID=0;tm.role='commander'
+tm.combinedRoles=['commander','radioman'];tm.skills=[{'name':'recon','level':100}]
+skill=X();skill.name='recon';skill.level=100
+tm.skills=[skill];tm.bonusSkills={'radioman':[skill]}
+items.getInventoryTankmen=lambda:{11:tm}
+sample=m.sample_section(items,m.SECTIONS[3])
+assert sample['status']=='partial'
+assert sample['data']['11']['skills'][0]['name']=='recon'
+assert sample['data']['11']['bonus_skills']['radioman'][0]['level']==100
+assert sample['errors']
+print('CONNECTOR_ACCOUNT_SECTIONS_OK')
