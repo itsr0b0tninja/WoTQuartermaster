@@ -2,6 +2,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
+import time
 from .core.foundation import Paths,Settings,Tasks,Events,default_root,atomic_text
 from .core.diagnostics import Diagnostics
 from .core.health import Health
@@ -12,6 +13,7 @@ from .core import updater
 
 
 def main(argv=None):
+    started=time.monotonic()
     from PySide6.QtWidgets import QApplication,QMessageBox,QProgressDialog
     from PySide6.QtCore import QLockFile,QTimer,Qt
     from .ui.window import Window
@@ -50,14 +52,19 @@ def main(argv=None):
         unclean=marker.exists()
         if unclean:log.error('Recovery','UNCLEAN_SHUTDOWN','Previous session did not finish cleanly')
         atomic_text(marker,log.session+'\n'); log.normal('Core','STARTUP','Application startup',force=True)
+        phase_started=time.monotonic()
         runtime=Runtime(ModuleStore(root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=unclean or restored in ('abandoned','rolled-back') or args.safe_modules or settings.flag('safe_modules'))
         runtime.data=DataServices(root,log)
         runtime.load()
+        log.debug('Performance','STARTUP_SERVICES','Database and module service construction',duration_ms=round((time.monotonic()-phase_started)*1000,1))
         def unhandled(typ,exc,tb):
             log.crash(exc); app.exit(1)
         previous_hook=sys.excepthook; sys.excepthook=unhandled
         try:
+            phase_started=time.monotonic()
             window=Window(paths,settings,log,tasks,events,health,runtime); window.update_auto_enabled=not (args.smoke_test or args.update_health); window.show_restored()
+            log.debug('Performance','STARTUP_WINDOW','Window construction and display request',duration_ms=round((time.monotonic()-phase_started)*1000,1))
+            QTimer.singleShot(0,lambda:log.debug('Performance','STARTUP_EVENT_LOOP','First event-loop dispatch',duration_ms=round((time.monotonic()-started)*1000,1)))
             if args.update_health:
                 window.setEnabled(False)
                 def update_health():
@@ -88,12 +95,16 @@ def main(argv=None):
         if log:log.crash(e)
         if not args.update_health:QMessageBox.critical(None,'Quartermaster startup failed',str(e))
     finally:
+        phase_started=time.monotonic()
         if runtime:runtime.begin_shutdown()
         drained=tasks is None or tasks.close()
+        if log:log.debug('Performance','SHUTDOWN_DRAIN','Cooperative task drain',duration_ms=round((time.monotonic()-phase_started)*1000,1))
         if not drained:
             clean=False; log.error('Tasks','SHUTDOWN_TIMEOUT','A task did not stop cooperatively; module stop hooks deferred to recovery')
+        phase_started=time.monotonic()
         if runtime and drained and not runtime.shutdown():clean=False
         if log:
+            log.debug('Performance','SHUTDOWN_MODULES','Module shutdown',duration_ms=round((time.monotonic()-phase_started)*1000,1))
             log.normal('Core','SHUTDOWN','Application shutdown',force=True)
             clean=log.close() and clean
         if clean:marker.unlink(missing_ok=True)

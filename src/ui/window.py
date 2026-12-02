@@ -57,7 +57,8 @@ class Window(QMainWindow,UpdatePage):
                 b=QPushButton(name); b.setCheckable(True); self.group.addButton(b); sl.addWidget(b); self.nav[name]=b; b.clicked.connect(lambda _,n=name:self.navigate(n))
                 page=QWidget(); pl=QVBoxLayout(page); pl.addWidget(label(name,'heading')); self.pages[name]=page; self.stack.addWidget(page)
         sl.addStretch(); layout.addWidget(label('ALPHA · Local data only','muted')); self.navigate('Overview'); self.restore_window()
-        self.latency=QTimer(self); self.latency.setTimerType(Qt.TimerType.PreciseTimer); self.latency.timeout.connect(health.tick); self.latency.start(100)
+        self.latency=QTimer(self); self.latency.setTimerType(Qt.TimerType.PreciseTimer); self.latency.timeout.connect(health.tick); self.monitor_closed=False
+        QTimer.singleShot(0,self,self.start_latency_monitor)
         self.timer=QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(2000)
         if not settings.values['game_path']:
             self.detection=tasks.submit('game-detection',lambda cancel:None if cancel.is_set() else detect_game())
@@ -65,6 +66,9 @@ class Window(QMainWindow,UpdatePage):
         self.db_start('Load catalogue',self.data.load)
         self.refresh()
         for warning in settings.warnings: self.statusBar().showMessage(warning); log.error('Core','SETTINGS_INVALID',warning)
+    def start_latency_monitor(self):
+        if not self.monitor_closed:
+            self.health.start_monitor(); self.latency.start(100)
     def navigate(self,name):
         if name in self.runtime.pages:self.ensure_module_page(name)
         self.stack.setCurrentWidget(self.pages[name]); self.nav[name].setChecked(True); self.log.debug('UI','NAVIGATION',name)
@@ -530,12 +534,15 @@ class Window(QMainWindow,UpdatePage):
             self.cancel_update();event.ignore();return
         if self.backup_job is not None and self.backup_action=='Stage restore' and not self.backup_job.done():
             QMessageBox.information(self,'Verification in progress','Wait for restore verification to finish before closing.');event.ignore();return
+        phase_started=time.monotonic()
+        self.monitor_closed=True; self.latency.stop(); self.timer.stop()
         try:
             if self.settings.flag('remember_window'):
                 maximized=bool(self.windowState() & Qt.WindowState.WindowMaximized)
                 self.settings.update(geometry=bytes(self.saveGeometry().toBase64()).decode('ascii'),maximized='yes' if maximized else 'no')
                 self.log_window_state('WINDOW_STATE_SAVED',maximized)
         except (OSError,ValueError) as e:self.log.error('Core','WINDOW_SAVE_FAILED','Window settings not saved',exception=e)
-        self.timer.stop(); self.latency.stop(); self.tasks.cancel('database-operation'); self.tasks.cancel('backup-operation')
+        self.log.debug('Performance','SHUTDOWN_WINDOW','Window state persistence',duration_ms=round((time.monotonic()-phase_started)*1000,1))
+        self.tasks.cancel('database-operation'); self.tasks.cancel('backup-operation')
         if self.owns_runtime:self.runtime.shutdown()
         event.accept()

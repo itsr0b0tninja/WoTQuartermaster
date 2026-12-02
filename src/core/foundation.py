@@ -12,8 +12,8 @@ from concurrent.futures import Future
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 'A-v0.1.4.1'
-MODULE_CORE_VERSION = '0.1.4'
+VERSION = 'A-v0.1.5'
+MODULE_CORE_VERSION = '0.1.5'
 FOLDERS = ('modules', 'components', 'database', 'assets', 'cache', 'updates', 'backups', 'logs')
 DEFAULTS = dict(game_path='', remember_window='yes', maximized='no', geometry='',
                 always_on_top='no', auto_switch='yes', follow_vehicle='yes',
@@ -137,7 +137,8 @@ class Tasks:
     def submit(self, key, fn, priority=10):
         with self.lock:
             if self.closed: raise RuntimeError('Task manager closed')
-            if key in self.jobs: return self.jobs[key][0]
+            previous = self.jobs.get(key)
+            if previous and not previous[0].done(): return previous[0]
             future, cancel = Future(), threading.Event(); self.sequence += 1; op = uuid4().hex
             self.jobs[key] = (future, cancel)
             try: self.q.put_nowait((priority, self.sequence, key, fn, future, cancel, op))
@@ -160,7 +161,9 @@ class Tasks:
                         self.log.error('Tasks', 'TASK_FAILED', key, operation=op, exception=e); future.set_exception(e)
                     self.log.debug('Tasks', 'TASK_END', key, operation=op, duration_ms=round((time.monotonic()-start)*1000, 2))
             finally:
-                with self.lock: self.jobs.pop(key, None)
+                with self.lock:
+                    # A completed Future may already have been replaced by a new request.
+                    if self.jobs.get(key, (None,))[0] is future: self.jobs.pop(key, None)
                 self.q.task_done()
     def cancel(self, key):
         with self.lock:

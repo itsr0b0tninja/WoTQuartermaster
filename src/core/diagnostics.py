@@ -73,6 +73,7 @@ class Diagnostics:
             else:self.module_modes[component]=(mode,time.monotonic()+max(0,min(seconds,1800)))
         self.normal('Core','MODULE_LOG_MODE',f'{component}: {mode or "Inherit"}',force=True)
     def component_mode(self, component):
+        self.expire_trace()
         with self.lock:
             override=self.module_modes.get(component)
             if override and time.monotonic()>=override[1]:
@@ -235,7 +236,7 @@ class Diagnostics:
         op=uuid4().hex; self.normal('Core','PROBLEM_MARKER',clean(description or 'Problem marked'),operation=op,force=True)
         return self.export('Problem-'+op[:12]+'.txt')
     def report(self, records=None, health=None):
-        lines=[f'WoTQuartermaster {VERSION} diagnostic report',f'OS: {platform.system()} {platform.release()} ({platform.machine()})',f'Python: {platform.python_version()}',f'Logical CPUs: {os.cpu_count()}',f'Mode: {self.mode}',f'Log write failures: {self.failures}; dropped: {self.dropped}', 'No game integration or player database in this version.']
+        lines=[f'WoTQuartermaster {VERSION} diagnostic report',f'OS: {platform.system()} {platform.release()} ({platform.machine()})',f'Python: {platform.python_version()}',f'Logical CPUs: {os.cpu_count()}',f'Mode: {self.mode}',f'Log write failures: {self.failures}; dropped: {self.dropped}', 'Local player database and reference catalogue foundations; live Connector not installed in this version.']
         if health: lines.append('Health: '+clean(health))
         selected=self.records() if records is None else list(records)
         lines.append('Latest entries (maximum 1,000):')
