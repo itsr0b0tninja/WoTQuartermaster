@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from .foundation import atomic_text
 
+MAX_PACK=512*1024*1024  # Remote download admission only; local catalogue files stream without a total cap.
 MAX_BLOCK=4*1024*1024
 MAX_ROWS=8192
 MAX_DECODED=32*1024*1024

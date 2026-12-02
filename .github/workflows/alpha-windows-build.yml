@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.2.3.1 reference scan capacity and resume hotfix.
+# Approved A-v0.2.3.1; retain remote download admission compatibility.
 on:
   workflow_dispatch:
   push:
