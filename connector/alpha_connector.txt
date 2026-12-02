@@ -1,0 +1,224 @@
+# -*- coding: ascii -*-
+import os
+import json
+import time
+import traceback
+import re
+import xml.etree.ElementTree as ET
+import BigWorld
+
+VERSION = '0.1.0'
+INTERVAL = 5.0
+DEBOUNCE = 0.75
+try:
+    text_type = unicode
+    integer_types = (int, long)
+except NameError:
+    text_type = str
+    integer_types = (int,)
+
+
+def log(message):
+    print('[WoTCompanionConnector] ' + message)
+
+
+def atomic_write(path, data):
+    folder = os.path.dirname(path)
+    if not os.path.isdir(folder):
+        try:
+            os.makedirs(folder)
+        except OSError:
+            if not os.path.isdir(folder):
+                raise
+    temp = path + '.tmp'
+    try:
+        with open(temp, 'wb') as stream:
+            stream.write(json.dumps(data, ensure_ascii=True, indent=2,
+                                    sort_keys=True).encode('ascii'))
+        if os.name == 'nt':
+            # Preserve previous complete export if replacement fails.
+            try:
+                import ctypes
+            except ImportError:
+                # Some embedded runtimes lack ctypes; rename with backup.
+                backup = path + '.bak'
+                if os.path.exists(backup):
+                    os.remove(backup)
+                if os.path.exists(path):
+                    os.rename(path, backup)
+                try:
+                    os.rename(temp, path)
+                except Exception:
+                    if os.path.exists(backup) and not os.path.exists(path):
+                        os.rename(backup, path)
+                    raise
+                if os.path.exists(backup):
+                    os.remove(backup)
+            else:
+                move = ctypes.windll.kernel32.MoveFileExW
+                move.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ulong]
+                move.restype = ctypes.c_int
+                if not move(text_type(temp), text_type(path), 1):
+                    raise OSError('MoveFileExW failed: %s' % ctypes.GetLastError() if hasattr(ctypes, 'GetLastError') else 'MoveFileExW failed')
+        else:
+            os.rename(temp, path)
+    finally:
+        if os.path.exists(temp):
+            try:
+                os.remove(temp)
+            except OSError:
+                pass
+
+
+def number(value):
+    if isinstance(value, integer_types) and not isinstance(value, bool):
+        return int(value)
+    raise ValueError('Expected integer')
+
+
+def field(obj, name, convert, errors, label):
+    try:
+        return convert(getattr(obj, name))
+    except Exception as exc:
+        errors[label] = type(exc).__name__
+        return None
+
+
+def name_text(value):
+    if isinstance(value, bytes) and not isinstance(value, text_type):
+        return value.decode('utf-8', 'replace')
+    return text_type(value)
+
+
+def collect(cache, current):
+    stats = cache.items.stats
+    errors = {}
+    data = {}
+    for key, attr in [('credits', 'credits'), ('gold', 'gold'),
+                      ('bonds', 'crystal'), ('free_xp', 'freeXP')]:
+        data[key] = field(stats, attr, number, errors, key)
+    data['premium'] = field(stats, 'isPremium', bool, errors, 'premium')
+    data['premium_expiry'] = field(stats, 'activePremiumExpiryTime', number,
+                                   errors, 'premium_expiry')
+    data['selected_tank'] = None
+    try:
+        if current.isPresent():
+            veh = current.item
+            tank = {'tank_id': number(veh.intCD),
+                    'name': field(veh, 'userName', name_text, errors, 'tank_name'),
+                    'tier': field(veh, 'level', number, errors, 'tank_tier')}
+            try:
+                tank['combat_xp'] = number(stats.vehiclesXPs[tank['tank_id']])
+            except Exception as exc:
+                errors['combat_xp'] = type(exc).__name__
+                tank['combat_xp'] = None
+            data['selected_tank'] = tank
+    except Exception as exc:
+        errors['selected_tank'] = type(exc).__name__
+    return data, errors
+
+
+
+import io
+import hashlib
+import uuid
+try: import ConfigParser as configparser
+except ImportError: import configparser
+
+def config():
+    roots=[os.getcwd(),os.path.dirname(os.getcwd())]
+    try:
+        import ResMgr
+        roots.extend([ResMgr.appDirectory(),os.path.dirname(os.path.normpath(ResMgr.appDirectory()))])
+    except Exception: pass
+    for root in roots:
+        try:
+            version=None
+            for el in ET.parse(os.path.join(root,'version.xml')).getroot().iter():
+                if el.tag.lower() in ('version','versionname','clientversion') and el.text:
+                    m=re.search(r'\d+\.\d+\.\d+\.\d+',el.text)
+                    if m:version=m.group(0);break
+            if not version:continue
+            path=os.path.join(root,'mods',version,'connector.ini')
+            if not os.path.isfile(path):continue
+            p=configparser.RawConfigParser()
+            with io.open(path,'r',encoding='utf-8-sig') as stream:
+                if hasattr(p,'read_file'):p.read_file(stream)
+                else:p.readfp(stream)
+            dest=p.get('Connector','alpha_path')
+            region=p.get('Connector','region')
+            token=p.get('Connector','installation')
+            if not os.path.isabs(dest) or not os.path.isdir(dest) or region not in ('eu','na','asia') or not re.match(r'^[a-f0-9]{32}$',token):raise ValueError('Invalid Alpha configuration')
+            return dest,region,token,version
+        except (IOError,OSError):continue
+    raise ValueError('Alpha connector.ini not found')
+
+def account_key(player):
+    dbid=number(getattr(player,'databaseID'))
+    if dbid<=0:raise ValueError('No valid account')
+    return hashlib.sha256(('wot-local:'+str(dbid)).encode('ascii')).hexdigest()[:24]
+
+def garage(items):
+    rows=[]
+    ids=list(items.inventory.getInvIDsIterator())
+    if len(ids)>5000:raise ValueError('Garage too large')
+    for inv_id in sorted(ids):
+        veh=items.getVehicle(inv_id)
+        errors={}
+        row={'inventory_id':number(inv_id),'tank_id':number(veh.intCD)}
+        for key,attr,convert in [('name','userName',name_text),('tier','level',number),('nation_id','nationID',number)]:
+            row[key]=field(veh,attr,convert,errors,key)
+        row['combat_xp']=field(items.stats,'vehiclesXPs',lambda x:number(x[veh.intCD]),errors,'combat_xp')
+        row['field_errors']=errors
+        rows.append(row)
+    return rows
+
+class Connector(object):
+    def __init__(self):
+        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0
+    def publish(self,status,account=None,data=None,errors=None):
+        dest,region,token,version=self.cfg
+        self.revision+=1
+        atomic_write(os.path.join(dest,'connector.json'),dict(schema=1,connector_version=VERSION,installation=token,region=region,game_version=version,session=self.session,revision=self.revision,heartbeat_at=time.time(),status=status,account=account,data=data,field_errors=errors or {}))
+    def tick(self):
+        self.callback=None
+        if not self.active:return
+        try:
+            from helpers import dependency,isPlayerAccount
+            from skeletons.gui.shared import IItemsCache
+            from CurrentVehicle import g_currentVehicle
+            if not isPlayerAccount():self.publish('outside_garage')
+            else:
+                cache=dependency.instance(IItemsCache)
+                if cache is None or cache.waitForSync or not cache.isSynced():self.publish('waiting_for_sync')
+                else:
+                    key=account_key(BigWorld.player())
+                    data,errors=collect(cache,g_currentVehicle)
+                    try:data['garage']=garage(cache.items)
+                    except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
+                    self.publish('garage',key,data,errors)
+        except Exception as exc:
+            try:self.publish('error',errors={'collection':type(exc).__name__})
+            except Exception:pass
+            log('Collection failed: '+type(exc).__name__)
+        finally:
+            if self.active:self.callback=BigWorld.callback(INTERVAL,self.tick)
+    def start(self):
+        if self.active:return
+        self.cfg=config();self.active=True;self.publish('starting')
+        self.callback=BigWorld.callback(1.0,self.tick);log('Started v'+VERSION)
+    def stop(self):
+        self.active=False
+        if self.callback is not None:
+            try:BigWorld.cancelCallback(self.callback)
+            except Exception:pass
+        self.callback=None
+        if self.cfg:self.publish('stopped')
+
+_connector=Connector()
+def init():
+    try:_connector.start()
+    except Exception as exc:log('Startup failed: '+type(exc).__name__)
+def fini():
+    try:_connector.stop()
+    except Exception as exc:log('Shutdown failed: '+type(exc).__name__)

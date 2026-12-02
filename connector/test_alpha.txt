@@ -1,0 +1,22 @@
+import sys,types,os,tempfile,shutil,json
+sys.modules['BigWorld']=types.ModuleType('BigWorld')
+import imp
+m=imp.load_source('alpha_connector',os.path.join(os.path.dirname(__file__),'alpha_connector.txt'))
+class X(object):pass
+p=X();p.databaseID=123
+assert len(m.account_key(p))==24
+items=X();items.stats=X();items.stats.vehiclesXPs={2:10};items.inventory=X()
+items.inventory.getInvIDsIterator=lambda:[1]
+v=X();v.intCD=2;v.userName='Synthetic';v.level=3;v.nationID=0
+items.getVehicle=lambda i:v
+assert m.garage(items)[0]['combat_xp']==10
+root=tempfile.mkdtemp()
+try:
+    c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
+    c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
+    with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
+    assert s['connector_version']=='0.1.0' and s['data']['garage'][0]['tank_id']==2
+    c.stop()
+    with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
+finally:shutil.rmtree(root)
+print('CONNECTOR_PY27_OK')

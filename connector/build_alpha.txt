@@ -1,0 +1,12 @@
+from __future__ import print_function
+import os,sys,py_compile,zipfile,tempfile,shutil,imp
+assert sys.version_info[:2]==(2,7) and imp.get_magic()==b'\x03\xf3\r\n'
+base=os.path.dirname(os.path.abspath(__file__))
+work=tempfile.mkdtemp()
+try:
+    pyc=os.path.join(work,'mod_wot_companion_connector.pyc')
+    py_compile.compile(os.path.join(base,'alpha_connector.txt'),cfile=pyc,dfile='mod_wot_companion_connector.py',doraise=True)
+    out=os.path.join(base,'wot_companion_connector.wotmod')
+    with zipfile.ZipFile(out,'w',zipfile.ZIP_STORED) as z:z.write(pyc,'res/scripts/client/gui/mods/mod_wot_companion_connector.pyc')
+    with zipfile.ZipFile(out) as z:assert z.testzip() is None
+finally:shutil.rmtree(work)
