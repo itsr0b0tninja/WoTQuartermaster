@@ -126,7 +126,7 @@ try:
     pending=os.path.join(b.folder(key,'awaiting'),'123.json')
     assert os.path.isfile(pending)
     assert b.capture(raw,source='notice')
-    assert not os.path.exists(pending)
+    assert os.path.exists(pending) # desktop owns acknowledgement
     b.capture(raw,source='posted')
     folder=b.folder(key,'results')
     assert len(os.listdir(folder))==1

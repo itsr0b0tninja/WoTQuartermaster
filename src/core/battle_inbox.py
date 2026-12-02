@@ -130,7 +130,6 @@ class BattleInbox:
                     try:
                         if unsafe(p):raise ValueError('Unsafe battle file')
                         battle,obs=validated(read_bytes(p,262144),p.name,scope,origins,now)
-                        result=self.player.observe_battle(scope,battle,obs)
                     except (OSError,ValueError,TypeError,KeyError,OverflowError,RecursionError) as exc:
                         # Retain rejected or conflicting evidence, never erase it.
                         rejected+=1;problem=type(exc).__name__
@@ -139,10 +138,16 @@ class BattleInbox:
                         dest=quarantine/p.name
                         if not dest.exists() and not unsafe(dest):os.replace(p,dest)
                         continue
-                    if result=='new':imported+=1
-                    elif result=='revision':revised+=1
-                    else:duplicates+=1
-                    p.unlink(missing_ok=True)
+                    # Fence DB commit and acknowledgement against backup.
+                    # DB failures retain the valid observation for retry.
+                    with self.player.lock:
+                        result=self.player.observe_battle(scope,battle,obs)
+                        if result=='new':imported+=1
+                        elif result=='revision':revised+=1
+                        else:duplicates+=1
+                        marker=pending/(battle+'.json')
+                        if not unsafe(marker):marker.unlink(missing_ok=True)
+                        p.unlink(missing_ok=True)
             if imported or revised or duplicates or rejected:
                 self.log.debug('Connector','BATTLE_IMPORT',f'New={imported}; revisions={revised}; duplicates={duplicates}; rejected={rejected}')
             def count(folder):

@@ -23,7 +23,7 @@ def log(message):
     print('[WoTCompanionConnector] ' + message)
 
 
-def atomic_write(path, data):
+def atomic_write(path, data, durable=False):
     folder = os.path.dirname(path)
     if not os.path.isdir(folder):
         try:
@@ -36,6 +36,7 @@ def atomic_write(path, data):
         with open(temp, 'wb') as stream:
             stream.write(json.dumps(data, ensure_ascii=True, indent=2,
                                     sort_keys=True).encode('ascii'))
+            if durable:stream.flush();os.fsync(stream.fileno())
         if os.name == 'nt':
             # Preserve previous complete export if replacement fails.
             try:
@@ -540,66 +541,7 @@ class SectionCycle(object):
 BATTLE_COMMON=set('arenaTypeID duration winnerTeam bonusType gameplayType guiType finishReason arenaCreateTime'.split())
 BATTLE_PERSONAL=set(('credits originalCredits factualCredits subtotalCredits eventCredits eventCreditsList premiumCredits creditsToDraw creditsPenalty creditsContribution creditsContributionIn creditsContributionOut creditsReplay originalPremSquadCredits premiumCreditsFactor100 premiumPlusCreditsFactor100 appliedPremiumCreditsFactor100 wotPlusProBoostCreditsFactor100 orderCreditsFactor100 xp originalXP factualXP subtotalXP premiumXP eventXP eventXPList dailyXPFactor10 premiumXPFactor100 premiumPlusXPFactor100 appliedPremiumXPFactor100 additionalXPFactor10 orderXPFactor100 freeXP originalFreeXP factualFreeXP subtotalFreeXP premiumFreeXP eventFreeXP eventFreeXPList orderFreeXPFactor100 tmenXP originalTmenXP originalTMenXP factualTMenXP subtotalTMenXP premiumTmenXPFactor100 appliedPremiumTmenXPFactor100 damageDealt damageReceived damageBlockedByArmor damageAssistedRadio damageAssistedTrack damageAssistedStun kills shots directHits directEnemyHits piercings piercingEnemyHits spotted deathReason deathCount mileage lifeTime team typeCompDescr repair autoRepairCost autoLoadCost autoEquipCost autoEquipBoostersCost autoRepair autoLoad autoEquip capturePoints droppedCapturePoints isPrematureLeave').split())
 BATTLE_MONEY_KEYS=set('credits gold crystal eventCoin bpcoin equipCoin'.split())
-BATTLE_ID=re.compile(r'^[1-9][0-9]{0,19}
-    def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle();self.battles=None
-    def publish(self,status,account=None,data=None,errors=None):
-        dest,region,token,version=self.cfg
-        self.revision+=1
-        atomic_write(os.path.join(dest,'connector.json'),dict(schema=1,connector_version=VERSION,installation=token,region=region,game_version=version,session=self.session,revision=self.revision,heartbeat_at=time.time(),status=status,account=account,data=data,field_errors=errors or {}))
-    def tick(self):
-        self.callback=None
-        if not self.active:return
-        try:
-            from helpers import dependency,isPlayerAccount
-            from skeletons.gui.shared import IItemsCache
-            from CurrentVehicle import g_currentVehicle
-            if self.battles:self.battles.bind()
-            if not isPlayerAccount():self.cycle.reset();self.publish('outside_garage')
-            else:
-                cache=dependency.instance(IItemsCache)
-                if cache is None or cache.waitForSync or not cache.isSynced():self.cycle.reset();self.publish('waiting_for_sync')
-                else:
-                    key=account_key(BigWorld.player())
-                    data,errors=collect(cache,g_currentVehicle)
-                    try:data['garage']=garage(cache.items)
-                    except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
-                    data['sections']=self.cycle.sample(cache.items,key)
-                    if self.battles:
-                        try:self.battles.recover(key)
-                        except Exception as exc:self.battles.fail(exc)
-                        data['battle_collection']=self.battles.health()
-                    self.publish('garage',key,data,errors)
-        except Exception as exc:
-            self.cycle.reset()
-            try:self.publish('error',errors={'collection':type(exc).__name__})
-            except Exception:pass
-            log('Collection failed: '+type(exc).__name__)
-        finally:
-            if self.active:self.callback=BigWorld.callback(INTERVAL,self.tick)
-    def start(self):
-        if self.active:return
-        self.cfg=config();self.active=True;self.publish('starting')
-        try:self.battles=BattleCollector(self.cfg,self.session);self.battles.bind()
-        except Exception as exc:log('Battle collector startup: '+type(exc).__name__)
-        self.callback=BigWorld.callback(1.0,self.tick);log('Started v'+VERSION)
-    def stop(self):
-        self.active=False
-        if self.battles:self.battles.stop()
-        if self.callback is not None:
-            try:BigWorld.cancelCallback(self.callback)
-            except Exception:pass
-        self.callback=None
-        if self.cfg:self.publish('stopped')
-
-_connector=Connector()
-def init():
-    try:_connector.start()
-    except Exception as exc:log('Startup failed: '+type(exc).__name__)
-def fini():
-    try:_connector.stop()
-    except Exception as exc:log('Shutdown failed: '+type(exc).__name__)
-)
+BATTLE_ID=re.compile(r'^[1-9][0-9]{0,19}\Z')
 BATTLE_RESULT_LIMIT=65536
 BATTLE_RETRY_MAX=12
 BATTLE_RETRY_INTERVAL=30.0
@@ -695,60 +637,9 @@ class BattleCollector(object):
             raise ValueError('Invalid battle inbox root')
         self.base=os.path.join(os.path.dirname(os.path.dirname(dest)),'database','pending','battle-results',region)
         self.active=True;self.hooks={};self.account=None;self.next_recovery=0;self.inflight=None
-        self.cursor=0;self.events=0;self.saved=0;self.recovered=0;self.last_error=None;self.errors=0
+        self.cursor=0;self.events=0;self.saved=0;self.recovered=0;self.last_error=None;self.errors=0;self.bind_errors={}
     def folder(self,account,kind):
-        if not re.match(r'^[a-f0-9]{24}
-    def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle()
-    def publish(self,status,account=None,data=None,errors=None):
-        dest,region,token,version=self.cfg
-        self.revision+=1
-        atomic_write(os.path.join(dest,'connector.json'),dict(schema=1,connector_version=VERSION,installation=token,region=region,game_version=version,session=self.session,revision=self.revision,heartbeat_at=time.time(),status=status,account=account,data=data,field_errors=errors or {}))
-    def tick(self):
-        self.callback=None
-        if not self.active:return
-        try:
-            from helpers import dependency,isPlayerAccount
-            from skeletons.gui.shared import IItemsCache
-            from CurrentVehicle import g_currentVehicle
-            if not isPlayerAccount():self.cycle.reset();self.publish('outside_garage')
-            else:
-                cache=dependency.instance(IItemsCache)
-                if cache is None or cache.waitForSync or not cache.isSynced():self.cycle.reset();self.publish('waiting_for_sync')
-                else:
-                    key=account_key(BigWorld.player())
-                    data,errors=collect(cache,g_currentVehicle)
-                    try:data['garage']=garage(cache.items)
-                    except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
-                    data['sections']=self.cycle.sample(cache.items,key)
-                    self.publish('garage',key,data,errors)
-        except Exception as exc:
-            self.cycle.reset()
-            try:self.publish('error',errors={'collection':type(exc).__name__})
-            except Exception:pass
-            log('Collection failed: '+type(exc).__name__)
-        finally:
-            if self.active:self.callback=BigWorld.callback(INTERVAL,self.tick)
-    def start(self):
-        if self.active:return
-        self.cfg=config();self.active=True;self.publish('starting')
-        self.callback=BigWorld.callback(1.0,self.tick);log('Started v'+VERSION)
-    def stop(self):
-        self.active=False
-        if self.callback is not None:
-            try:BigWorld.cancelCallback(self.callback)
-            except Exception:pass
-        self.callback=None
-        if self.cfg:self.publish('stopped')
-
-_connector=Connector()
-def init():
-    try:_connector.start()
-    except Exception as exc:log('Startup failed: '+type(exc).__name__)
-def fini():
-    try:_connector.stop()
-    except Exception as exc:log('Shutdown failed: '+type(exc).__name__)
-,account):raise ValueError('Invalid battle account')
+        if not re.match(r'^[a-f0-9]{24}\Z',account):raise ValueError('Invalid battle account')
         path=os.path.join(self.base,account,kind)
         # Reject local symlink redirections in the known portable subtree.
         q=path
@@ -766,18 +657,25 @@ def fini():
             from PlayerEvents import g_playerEvents
             self.hook('notice',g_playerEvents.onBattleResultsReceived,self.notice)
             self.hook('arena',g_playerEvents.onAvatarReady,self.arena_ready)
-        except Exception as exc:self.fail(exc)
+            self.bind_errors.pop('events',None)
+        except Exception as exc:
+            if self.bind_errors.get('events')!=type(exc).__name__:self.fail(exc)
+            self.bind_errors['events']=type(exc).__name__
         try:
             from helpers import dependency
             from skeletons.gui.battle_results import IBattleResultsService
             svc=dependency.instance(IBattleResultsService)
-            if svc is not None:self.hook('posted',svc.onResultPosted,self.posted)
-        except Exception as exc:self.fail(exc)
+            if svc is not None:self.hook('posted',svc.onResultPosted,self.posted);self.bind_errors.pop('service',None)
+        except Exception as exc:
+            if self.bind_errors.get('service')!=type(exc).__name__:self.fail(exc)
+            self.bind_errors['service']=type(exc).__name__
     def hook(self,name,event,cb):
         old=self.hooks.get(name)
         if old and old[0] is event:return
         if old:
-            try:old[0].__isub__(old[1])
+            try:
+                previous,callback=old
+                previous-=callback
             except Exception:pass
             del self.hooks[name]
         event+=cb
@@ -794,7 +692,7 @@ def fini():
         if os.path.exists(path):return
         _,region,token,patch=self.cfg
         atomic_write(path,dict(schema=1,account=account,region=region,installation=token,
-                               game_version=patch,battle_id=aid,started_at=now,attempts=0,next_at=now+30))
+                               game_version=patch,battle_id=aid,started_at=now,attempts=0,next_at=now+30),durable=True)
     def arena_ready(self,*args,**kwargs):
         if not self.active:return
         try:
@@ -819,10 +717,9 @@ def fini():
             atomic_write(path,dict(schema=1,account=key,region=region,installation=token,
                                    game_version=patch,session=self.session,battle_id=aid,
                                    observed_at=time.time(),source=source,digest=digest,
-                                   mode=result_mode(data),data=data))
+                                   mode=result_mode(data),data=data),durable=True)
             self.saved+=1
-        pending=os.path.join(self.folder(key,'awaiting'),aid+'.json')
-        if os.path.exists(pending):os.remove(pending)
+        # The desktop acknowledges the pending marker only after DB commit.
         self.last_error=None
         return True
     def notice(self,*args,**kwargs):
@@ -856,72 +753,24 @@ def fini():
         if not names:return
         n=len(names);offset=self.cursor%n
         self.cursor=(offset+min(64,n))%n
+        result_folder=self.folder(account,'results')
+        queued=set(n.split('.',1)[0] for n in os.listdir(result_folder) if n.endswith('.json')) if os.path.isdir(result_folder) else set()
         for name in (names[offset:]+names[:offset])[:64]:
+            if name.split('.',1)[0] in queued:continue
             path=os.path.join(folder,name)
             try:
                 if os.path.islink(path) or os.path.getsize(path)>8192:raise ValueError('Invalid pending record')
                 with open(path,'rb') as stream:p=json.loads(stream.read(8193))
                 aid=battle_id(p['battle_id'])
                 if (name!=aid+'.json' or p['schema']!=1 or p['account']!=account or
-                    p['region']!=self.cfg[1] or not re.match(r'^[a-f0-9]{32}
-    def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle()
-    def publish(self,status,account=None,data=None,errors=None):
-        dest,region,token,version=self.cfg
-        self.revision+=1
-        atomic_write(os.path.join(dest,'connector.json'),dict(schema=1,connector_version=VERSION,installation=token,region=region,game_version=version,session=self.session,revision=self.revision,heartbeat_at=time.time(),status=status,account=account,data=data,field_errors=errors or {}))
-    def tick(self):
-        self.callback=None
-        if not self.active:return
-        try:
-            from helpers import dependency,isPlayerAccount
-            from skeletons.gui.shared import IItemsCache
-            from CurrentVehicle import g_currentVehicle
-            if not isPlayerAccount():self.cycle.reset();self.publish('outside_garage')
-            else:
-                cache=dependency.instance(IItemsCache)
-                if cache is None or cache.waitForSync or not cache.isSynced():self.cycle.reset();self.publish('waiting_for_sync')
-                else:
-                    key=account_key(BigWorld.player())
-                    data,errors=collect(cache,g_currentVehicle)
-                    try:data['garage']=garage(cache.items)
-                    except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
-                    data['sections']=self.cycle.sample(cache.items,key)
-                    self.publish('garage',key,data,errors)
-        except Exception as exc:
-            self.cycle.reset()
-            try:self.publish('error',errors={'collection':type(exc).__name__})
-            except Exception:pass
-            log('Collection failed: '+type(exc).__name__)
-        finally:
-            if self.active:self.callback=BigWorld.callback(INTERVAL,self.tick)
-    def start(self):
-        if self.active:return
-        self.cfg=config();self.active=True;self.publish('starting')
-        self.callback=BigWorld.callback(1.0,self.tick);log('Started v'+VERSION)
-    def stop(self):
-        self.active=False
-        if self.callback is not None:
-            try:BigWorld.cancelCallback(self.callback)
-            except Exception:pass
-        self.callback=None
-        if self.cfg:self.publish('stopped')
-
-_connector=Connector()
-def init():
-    try:_connector.start()
-    except Exception as exc:log('Startup failed: '+type(exc).__name__)
-def fini():
-    try:_connector.stop()
-    except Exception as exc:log('Shutdown failed: '+type(exc).__name__)
-,p['installation'])):
+                    p['region']!=self.cfg[1] or not re.match(r'^[a-f0-9]{32}\Z',p['installation'])):
                     raise ValueError('Pending battle identity mismatch')
                 attempts=number(p['attempts'])
                 if attempts<0 or attempts>=BATTLE_RETRY_MAX or now<p['next_at']:continue
                 if not 0<=now-p['started_at']<=7*86400:continue
                 from gui.shared.gui_items.processors.common import BattleResultsGetter
                 p['attempts']=attempts+1;p['next_at']=now+min(900,30*2**attempts)
-                atomic_write(path,p)
+                atomic_write(path,p,durable=True)
                 ticket=(account,aid,now)
                 self.inflight=ticket
                 def finished(result):
@@ -943,10 +792,9 @@ def fini():
         return dict(hooks=sorted(self.hooks),events=self.events,saved=self.saved,
                     recovered=self.recovered,errors=self.errors,last_error=self.last_error)
 
-
 class Connector(object):
     def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle()
+        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle();self.battles=None
     def publish(self,status,account=None,data=None,errors=None):
         dest,region,token,version=self.cfg
         self.revision+=1
@@ -958,6 +806,7 @@ class Connector(object):
             from helpers import dependency,isPlayerAccount
             from skeletons.gui.shared import IItemsCache
             from CurrentVehicle import g_currentVehicle
+            if self.battles:self.battles.bind()
             if not isPlayerAccount():self.cycle.reset();self.publish('outside_garage')
             else:
                 cache=dependency.instance(IItemsCache)
@@ -968,6 +817,11 @@ class Connector(object):
                     try:data['garage']=garage(cache.items)
                     except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
                     data['sections']=self.cycle.sample(cache.items,key)
+                    if self.battles:
+                        try:self.battles.recover(key)
+                        except Exception as exc:self.battles.fail(exc)
+                        data['battle_collection']=self.battles.health()
+                    else:data['battle_collection']=dict(hooks=[],events=0,saved=0,recovered=0,errors=1,last_error='Unavailable')
                     self.publish('garage',key,data,errors)
         except Exception as exc:
             self.cycle.reset()
@@ -979,9 +833,12 @@ class Connector(object):
     def start(self):
         if self.active:return
         self.cfg=config();self.active=True;self.publish('starting')
+        try:self.battles=BattleCollector(self.cfg,self.session);self.battles.bind()
+        except Exception as exc:log('Battle collector startup: '+type(exc).__name__)
         self.callback=BigWorld.callback(1.0,self.tick);log('Started v'+VERSION)
     def stop(self):
         self.active=False
+        if self.battles:self.battles.stop()
         if self.callback is not None:
             try:BigWorld.cancelCallback(self.callback)
             except Exception:pass
