@@ -2,28 +2,40 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.3.0",
+      "version": "A-v0.3.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.3.0",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.0/WoTQuartermaster.exe",
-      "size": 52121968,
-      "sha256": "c698b38fa7988232a5d6567ba74f6630d83fb420e6173867755fcc57afee20db",
-      "min_core": "A-v0.2.4.4",
-      "max_core": "A-v0.3.0",
+      "release": "A-v0.3.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.1/WoTQuartermaster.exe",
+      "size": 52175876,
+      "sha256": "5e4c22bfb40bdf27aff8ecfa7fdf9d2327e6cddcd327199ab050ef469e74fa89",
+      "min_core": "A-v0.3.0",
+      "max_core": "A-v0.3.1",
       "player_schema": 1,
-      "notes": "Garage foundation; Connector 0.1.9 for current configured stats."
+      "notes": "Shared Crew services. Connector unchanged."
     },
     "module:garage": {
-      "version": "0.1.1",
+      "version": "0.1.2",
       "asset": "garage.qmodule",
-      "release": "module-garage-0.1.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/module-garage-0.1.1/garage.qmodule",
-      "size": 24029,
-      "sha256": "29f2bfc8acfac1398b4674ed239b63464c8021b8d2a12161cef26eb1785b8313",
-      "min_core": "A-v0.3.0",
+      "release": "A-v0.3.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.1/garage.qmodule",
+      "size": 24475,
+      "sha256": "1494a26b6027ed661374294c394189f06438a02b26fbb428852de652b110afe0",
+      "min_core": "A-v0.3.1",
       "max_core": "A-v0.3.4",
       "player_schema": 1,
-      "notes": "Dark tables, sorting and faster vehicle switching."
+      "notes": "Optional Crew tab, retaining UI improvements."
+    },
+    "module:crew": {
+      "version": "0.1.0",
+      "asset": "crew.qmodule",
+      "release": "A-v0.3.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.1/crew.qmodule",
+      "size": 25677,
+      "sha256": "26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581",
+      "min_core": "A-v0.3.1",
+      "max_core": "A-v0.3.4",
+      "player_schema": 1,
+      "notes": "Roster, barracks and perk reference; shared data."
     }
   }
 }
