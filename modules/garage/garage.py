@@ -101,6 +101,9 @@ class GaragePage(QWidget):
         if account is not None and tuple(account)!=self.account:
             self.snapshot=None;self.account=None;self.offline_account=None;self.inspected=None;self.list_token=None
             self.vehicles.clear();self.account_box.hide();self.account_token=None;self.clear_detail();self.note.setText('Refreshing account data…')
+        else:
+            # Refresh the live/offline boundary before reusing any previous details.
+            self.snapshot=None;self.clear_detail();self.next_detail=0;self.note.setText('Refreshing saved account data…')
     def sync_follow(self):
         value=self.ctx.follow_vehicle();self.follow.blockSignals(True);self.follow.setChecked(value);self.follow.blockSignals(False);self.apply_selection()
     def follow_changed(self,value):
@@ -140,11 +143,13 @@ class GaragePage(QWidget):
             self.render_detail(cached[2]);self.detail_token=token;self.next_detail=cached[1]
             self.ctx.debug('GARAGE_DETAIL_CACHE_HIT',f'Cached vehicle rendered in {(time.monotonic()-self.selection_started)*1000:.1f} ms')
             return
-        # Keep at most two running/queued detail reads, with the latest selection first.
+        # Coalesce rapid clicks without delaying the immediate header or cache hit.
+        if now-self.selection_started<0.075:return
+        # Keep at most two running/queued detail reads. Prefer the latest selection.
         for j in self.detail_jobs:
             if j['token']!=token or j['epoch']!=self.epoch:j['future'].cancel()
         active=[j for j in self.detail_jobs if not j['future'].done()]
-        if any(j['token']==token and j['epoch']==self.epoch for j in active) or len(active)>=2:return
+        if any(j['token']==token and j['epoch']==self.epoch and not j['future'].cancelled() for j in self.detail_jobs) or len(active)>=2:return
         if now<self.next_detail and self.detail_token is None:return
         if token!=self.detail_token:
             # A changed snapshot must not keep displaying a previous configuration as current.
@@ -246,7 +251,7 @@ class GaragePage(QWidget):
             except CancelledError:continue
             row=self.selected_row()
             if j['epoch']!=self.epoch or row is None or j['inv']!=self.inspected or j['token']!=self.token_for(row):continue
-            if not isinstance(d,dict) or d.get('error') or tuple(d.get('account') or ())!=self.account or self.token_for(d['vehicle'])!=j['token']:
+            if not isinstance(d,dict) or d.get('error') or tuple(d.get('account') or ())!=self.account or not isinstance(d.get('vehicle'),dict) or self.token_for(d['vehicle'])!=j['token']:
                 self.detail_note.setText('Vehicle details not yet available.');self.detail_token=j['token'];self.next_detail=now+2
                 continue
             began=time.monotonic();self.render_detail(d);finished=time.monotonic()
@@ -257,8 +262,8 @@ class GaragePage(QWidget):
                 expiry=min(expiry,now+max(0,120-(time.time()-stamp)))
             self.detail_cache.pop(j['inv'],None);self.detail_cache[j['inv']]=(j['token'],expiry,d)
             while len(self.detail_cache)>16:self.detail_cache.pop(next(iter(self.detail_cache)))
-            self.detail_token=j['token'];self.next_detail=max(now+1,expiry)
-            self.ctx.debug('GARAGE_DETAIL_TIMING',f"Worker queue and retrieval: {((j['finished'] or began)-j['submitted'])*1000:.1f} ms; result dispatch: {(began-(j['finished'] or began))*1000:.1f} ms; UI render: {(finished-began)*1000:.1f} ms; selection to display: {(finished-self.selection_started)*1000:.1f} ms")
+            self.detail_token=j['token'];self.next_detail=max(now+0.1,expiry)
+            self.ctx.debug('GARAGE_DETAIL_TIMING',f"Worker queue and retrieval: {((j['finished'] or began)-j['submitted'])*1000:.1f} ms; result dispatch: {(began-(j['finished'] or began))*1000:.1f} ms; UI render: {(finished-began)*1000:.1f} ms; since selection: {(finished-self.selection_started)*1000:.1f} ms")
         # Submit the selected detail before scheduling routine snapshot refresh.
         self.request_detail()
         if self.snapshot_job is None and now>=self.next_snapshot:
@@ -271,7 +276,7 @@ class GaragePage(QWidget):
         self.resources.setText(' · '.join(flags+[f"Combat XP: {text(v['combat_xp'])}",f"Purchase: {text(c.get('purchase_price'))}",f"Resale: {text(c.get('resale_price'))}",f"Personal discount price: {text(c.get('personal_discount_price'))}"]))
         p=v.get('performance') or {};sample=p.get('sampled_at');age=time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(sample)) if isinstance(sample,(int,float)) else 'not sampled'
         self.detail_note.setText(f"Reference: {d['reference_quality'].replace('_',' ')} · Setup: {v['configuration_quality']} · Configured performance: {v['performance_quality']} ({age})")
-        if not p:self.detail_note.setText(self.detail_note.text()+' · Awaiting matching configured sample; Connector 0.1.9 required.')
+        if not p:self.detail_note.setText(self.detail_note.text()+' · Awaiting a matching configured sample from Connector 0.1.9.')
         image_started=time.monotonic()
         pm=QPixmap(d['image']) if d.get('image') else QPixmap();self.image.clear()
         if pm.isNull():self.image.setText('Vehicle image unavailable')
