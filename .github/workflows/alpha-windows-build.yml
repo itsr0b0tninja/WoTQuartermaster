@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.2.4.1; catalogue protection, navigation and staging cleanup.
+# Approved A-v0.2.4.1; corrected test version range.
 on:
   workflow_dispatch:
   push:
