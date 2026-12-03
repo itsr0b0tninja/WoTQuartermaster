@@ -2,28 +2,28 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.3.2.1",
+      "version": "A-v0.3.3",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.3.2.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.2.1/WoTQuartermaster.exe",
-      "size": 52194635,
-      "sha256": "113109a691547894b0dd5e841eb1c0c87b20867df2f2de9718dea7eed698f349",
-      "min_core": "A-v0.3.2",
-      "max_core": "A-v0.3.2.1",
+      "release": "A-v0.3.3",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.3/WoTQuartermaster.exe",
+      "size": 52215053,
+      "sha256": "adc43ee023be4737f0073aeb64b35073016acc79c7abcc312ba47cd617f43ac1",
+      "min_core": "A-v0.3.2.1",
+      "max_core": "A-v0.3.3",
       "player_schema": 1,
-      "notes": "Inventory refinements; Connector 0.1.11."
+      "notes": "Research; Connector 0.1.11 unchanged."
     },
     "module:garage": {
-      "version": "0.1.3",
+      "version": "0.1.4",
       "asset": "garage.qmodule",
-      "release": "A-v0.3.2",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.2/garage.qmodule",
-      "size": 24975,
-      "sha256": "1474cb3f6827efe5cdd369735a4c753e69047cb5c69384765f95dbf2a5f5c9fe",
-      "min_core": "A-v0.3.2",
+      "release": "A-v0.3.3",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.3/garage.qmodule",
+      "size": 25012,
+      "sha256": "661f126fc1e47aa4fdaabc729b64ccabbec901d715e7add7ce7964bdf7c59ee9",
+      "min_core": "A-v0.3.3",
       "max_core": "A-v0.3.4",
       "player_schema": 1,
-      "notes": "Optional Inventory tabs; Crew unchanged."
+      "notes": "Optional Research tab; existing views retained."
     },
     "module:crew": {
       "version": "0.1.0",
@@ -48,6 +48,18 @@
       "max_core": "A-v0.3.4",
       "player_schema": 1,
       "notes": "Inventory presentation and quantities; read-only."
+    },
+    "module:research": {
+      "version": "0.1.0",
+      "asset": "research.qmodule",
+      "release": "A-v0.3.3",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.3/research.qmodule",
+      "size": 20795,
+      "sha256": "43e8b2019bfda7e2b345541e6c6748ba7bb2838788e2f5ff9844947ae4889afc",
+      "min_core": "A-v0.3.3",
+      "max_core": "A-v0.3.4",
+      "player_schema": 1,
+      "notes": "Read-only shared research catalogue and cost calculations."
     }
   }
 }
