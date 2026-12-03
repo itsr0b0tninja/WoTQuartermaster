@@ -68,7 +68,7 @@ class RosterPanel(QWidget):
         self.info=label();d.addWidget(self.info);self.xp=label();d.addWidget(self.xp)
         self.perks=table(['Role','Slot','Perk','Progress','Free','Status'],[115,78,175,80,65,135]);d.addWidget(self.perks,1)
         self.perk_button=QPushButton('View selected perk reference');self.perk_button.setEnabled(False);d.addWidget(self.perk_button)
-        self.costs=label();d.addWidget(self.costs);split.addWidget(detail);split.setSizes([240,740]);split.setStretchFactor(1,1);outer.addWidget(split,1)
+        self.costs=QTextBrowser();self.costs.setOpenExternalLinks(False);self.costs.setMaximumHeight(110);d.addWidget(self.costs);split.addWidget(detail);split.setSizes([240,740]);split.setStretchFactor(1,1);outer.addWidget(split,1)
         self.list.currentItemChanged.connect(ctx.guard(self.pick));self.search.textChanged.connect(ctx.guard(self.render))
         for w in (self.nation,self.role,self.secondary,self.status,self.training,self.sort,self.direction):w.currentIndexChanged.connect(ctx.guard(self.render))
         self.perks.currentCellChanged.connect(ctx.guard(self.perk_selected));self.perk_button.clicked.connect(ctx.guard(self.open_perk))
@@ -97,7 +97,8 @@ class RosterPanel(QWidget):
         field=('name','nation','role','vehicle','trained','xp','efficiency')[self.sort.currentIndex()]
         def key(m):
             v=m.get(field)
-            return v.casefold() if isinstance(v,str) and v!='Unknown' else v if isinstance(v,(int,float)) else None
+            if field in ('trained','xp','efficiency'):return v if type(v) in (int,float) else None
+            return v.casefold() if isinstance(v,str) and v!='Unknown' else None
         known=[m for m in self.rows if key(m) is not None];unknown=[m for m in self.rows if key(m) is None];known.sort(key=key,reverse=self.direction.currentIndex()==1);self.rows=known+unknown
         token=tuple((m['id'],m['name'],m['role'],m['vehicle'],m['assignment'],m['trained']) for m in self.rows)
         self.list.blockSignals(True)
@@ -126,7 +127,7 @@ class RosterPanel(QWidget):
             fill(self.perks,[(p['role'],p['kind']+' '+str(p['slot']),names.get(p['key'],p['key']) if p['key'] else '—',pct(p['level']),text(p['free']),p['status']) for p in m['perks']])
             self.perk_selected()
         # Raw native quote fields stay clearly labelled; no invented target-specific quote.
-        self.costs.setText('Account training costs ('+s.get('cost_quality','missing')+'): '+text(costs))
+        self.costs.setPlainText('Account training costs ('+s.get('cost_quality','missing')+'): '+text(costs))
     def perk_selected(self,*_):
         m=getattr(self,'current',None);r=self.perks.currentRow();self.perk_button.setEnabled(bool(m and 0<=r<len(m['perks']) and m['perks'][r]['key']))
     def open_perk(self,*_):
@@ -136,7 +137,7 @@ class RosterPanel(QWidget):
 class CrewPage(QWidget):
     def __init__(self,ctx):
         super().__init__();self.ctx=ctx;self.snapshot=None;self.account=None;self.offline=None;self.epoch=0;self.job=None;self.next_read=0;self.pending_profile=None
-        self.names={};self.name_job=None;self.name_attempted=set();self.ref_job=None;self.ref_keys=None;self.ref_key=None;self.ref_detail=None;self.ref_next=0
+        self.names={};self.name_job=None;self.name_attempted=set();self.reference_token=None;self.ref_job=None;self.ref_keys=None;self.ref_key=None;self.ref_detail=None;self.ref_next=0
         outer=QVBoxLayout(self);outer.setContentsMargins(0,0,0,0);self.note=label('Waiting for saved crew data…');outer.addWidget(self.note)
         self.accounts=QComboBox();self.accounts.hide();outer.addWidget(self.accounts);self.accounts.currentIndexChanged.connect(ctx.guard(self.choose_account))
         self.tabs=QTabWidget();self.roster=RosterPanel(self);self.barracks=RosterPanel(self,True);self.tabs.addTab(self.roster,'Roster');self.tabs.addTab(self.barracks,'Barracks')
@@ -168,6 +169,10 @@ class CrewPage(QWidget):
         a=tuple(s['account']) if s.get('account') else None
         if a!=self.account:self.roster.member=None;self.barracks.member=None
         self.account=a;self.snapshot=s
+        if s.get('reference_token')!=self.reference_token:
+            self.reference_token=s.get('reference_token');self.names.clear();self.name_attempted.clear();self.ref_keys=None;self.ref_detail=None;self.ref_next=0
+            self.ref_text.setPlainText('Select a perk to inspect its reference definition.');self.ref_icon.clear();self.ref_icon.setText('Perk icon unavailable')
+            self.render_reference_list()
         choices=[tuple(x) for x in s.get('accounts',[])];token=(tuple(choices),a,s.get('live'))
         if getattr(self,'account_token',None)!=token:
             self.account_token=token;self.accounts.blockSignals(True)
@@ -220,19 +225,20 @@ class CrewPage(QWidget):
         if self.job is None and now>=self.next_read:
             try:self.job=(self.ctx.data_task('crew_roster','core_data_crew_snapshot',self.offline),self.epoch)
             except (RuntimeError,Full):self.next_read=now+2
-        if self.name_job and self.name_job.done():
-            data=job_result(self.name_job);self.name_job=None
-            if isinstance(data,dict) and isinstance(data.get('names'),dict):
+        if self.name_job and self.name_job[0].done():
+            f,token=self.name_job;self.name_job=None;data=job_result(f)
+            if token==self.reference_token and isinstance(data,dict) and isinstance(data.get('names'),dict):
                 self.names.update(data['names']);self.roster.render();self.barracks.render();self.render_reference_list()
         if self.tabs.currentIndex()!=2:
             panel=self.roster if self.tabs.currentIndex()==0 else self.barracks;m=getattr(panel,'current',None)
             if self.name_job is None and m:
                 keys=list(dict.fromkeys(p['key'] for p in m['perks'] if p['key'] and p['key'] not in self.names and p['key'] not in self.name_attempted))[:30]
                 if keys:
-                    try:self.name_job=self.ctx.data_task('crew_names','core_data_crew_reference',keys);self.name_attempted.update(keys)
+                    try:self.name_job=(self.ctx.data_task('crew_names','core_data_crew_reference',keys),self.reference_token);self.name_attempted.update(keys)
                     except (RuntimeError,Full):pass
         if self.ref_job and self.ref_job[0].done():
-            f,key=self.ref_job;self.ref_job=None;d=job_result(f)
+            f,key,token=self.ref_job;self.ref_job=None;d=job_result(f)
+            if token!=self.reference_token:d=None
             if isinstance(d,dict) and key is None:
                 self.ref_keys=d.get('keys',[]);self.render_reference_list()
                 if not self.ref_keys:self.ref_note.setText('No perk reference records available.')
@@ -241,11 +247,11 @@ class CrewPage(QWidget):
         if self.tabs.currentIndex()==2 and self.ref_job is None and now>=self.ref_next:
             if self.ref_keys is None or self.ref_key and not self.ref_detail:
                 key=None if self.ref_keys is None else self.ref_key
-                try:self.ref_job=(self.ctx.data_task('crew_reference','core_data_crew_reference',key),key)
+                try:self.ref_job=(self.ctx.data_task('crew_reference','core_data_crew_reference',key),key,self.reference_token)
                 except (RuntimeError,Full):self.ref_next=now+2
     def stop(self):
         self.timer.stop()
-        for f in (self.job[0] if self.job else None,self.name_job,self.ref_job[0] if self.ref_job else None):
+        for f in (self.job[0] if self.job else None,self.name_job[0] if self.name_job else None,self.ref_job[0] if self.ref_job else None):
             if f:f.cancel()
 
 class VehicleCrewView(QWidget):

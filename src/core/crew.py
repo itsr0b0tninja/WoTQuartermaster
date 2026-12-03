@@ -70,6 +70,7 @@ class CrewData:
         if inventory_id is not None and not positive(inventory_id):raise ValueError('Invalid owned vehicle')
         s=self.player.garage_snapshot(account,include_crew=True);records=s.pop('records')
         s.pop('performance_revisions',None)
+        s['reference_token']=(self.catalogue.sha,repr(self.reconciler.status()))
         roster=choose(records,'crew/roster');inventory=choose(records,'inventory');configuration=choose(records,'configurations');cost=choose(records,'finance/crew_training_costs')
         tanks={v['inventory_id']:v for v in seq(inventory.get('value')) if isinstance(v,dict) and positive(v.get('inventory_id')) and positive(v.get('tank_id'))}
         cfg={}
@@ -85,7 +86,7 @@ class CrewData:
             state='Assigned' if mounted else 'Barracks' if c.get('isInTank') is False and c.get('isDismissed') is False and not positive(inv) else 'Assignment unverified'
             perks=perk_slots(c);trained=sum(p['status']=='Trained' for p in perks) if isinstance(c.get('skills'),list) else None
             spec=next((x.get('name') for x in tanks.values() if positive(native) and x['tank_id']==native),None)
-            members[cid]=dict(id=cid,name=c.get('fullUserName') or 'Crew '+str(cid),nation=NATIONS[n] if type(n) is int and 0<=n<len(NATIONS) else 'Unknown',role=role(c.get('role')),roles=[role(x) for x in seq(c.get('combinedRoles'))],vehicle_id=inv if mounted else None,vehicle=v.get('name') if mounted else None,specialisation=spec or ('Vehicle ID '+str(native) if positive(native) else None),assignment=state,qualification=level(c.get('roleLevel')),efficiency=efficiency(c.get('currentVehicleSkillsEfficiency')),xp=c.get('free_crew_xp'),next_xp=c.get('next_skill_xp_cost'),trained=trained,perks=perks,raw=c)
+            members[cid]=dict(id=cid,name=c.get('fullUserName') or 'Crew '+str(cid),nation=NATIONS[n] if type(n) is int and 0<=n<len(NATIONS) else 'Unknown',role=role(c.get('role')),roles=[role(x) for x in seq(c.get('combinedRoles'))],vehicle_id=inv if mounted else None,vehicle=v.get('name') if mounted else None,specialisation=spec or ('Vehicle ID '+str(native) if positive(native) else None),assignment=state,assignment_verified=mounted and all(r.get('quality')=='verified' for r in (roster,inventory,configuration)),qualification=level(c.get('roleLevel')),efficiency=efficiency(c.get('currentVehicleSkillsEfficiency')),xp=c.get('free_crew_xp'),next_xp=c.get('next_skill_xp_cost'),trained=trained,perks=perks,raw=c)
         for inv,v in cfg.items():
             if inventory_id is not None and inv!=inventory_id:continue
             raw=v.get('crew_slots')
@@ -102,22 +103,18 @@ class CrewData:
             if inventory_id not in tanks:return None
             members={k:v for k,v in members.items() if v['vehicle_id']==inventory_id}
         return dict(s,roster_quality=roster.get('quality','missing'),roster_observed=roster.get('observed'),configuration_quality=configuration.get('quality','missing'),ownership_quality=inventory.get('quality','missing'),cost_quality=cost.get('quality','missing'),cost_observed=cost.get('observed'),costs=cost.get('value'),members=list(members.values()),slots=slots)
-    def reference(self,key=None):
+    def reference(self,key=None,with_image=True):
         # Lazy generation-scoped lookup; never load every detailed document
         # just because a user opens their roster.
         if isinstance(key,(tuple,list)):
             if len(key)>30:raise ValueError('Too many requested perks')
-            return {'names':{k:self.reference(k)['name'] for k in dict.fromkeys(key) if isinstance(k,str)}}
+            return {'names':{k:self.reference(k,False)['name'] for k in dict.fromkeys(key) if isinstance(k,str)}}
         if key is not None and (not isinstance(key,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',key)):raise ValueError('Invalid perk identity')
         with self.catalogue.lock,self.lock:
             generation=(self.catalogue.sha,repr(self.reconciler.status()))
             if generation!=self.generation:self.cache.clear();self.generation=generation
-            if key in self.cache:
-                result=self.cache[key]
-                if key is None:return result
-                # Return cached document after releasing reference lock below.
-                return dict(result,image=self.garage.local_image(['gui/maps/icons/tankmen/skills/big/'+key+'.png'],'crew-images',key))
-            if key is None:
+            if key in self.cache:result=self.cache[key]
+            elif key is None:
                 rows=self.reconciler.lookup('native_catalogue',['crew_perks'],1000) or []
                 keys=sorted({x['identity'] for x in rows if isinstance(x.get('identity'),str) and x['identity'] not in ROLES and x['identity']!='any'})
                 result=dict(keys=keys,quality='catalogue' if keys else 'missing')
@@ -128,7 +125,7 @@ class CrewData:
                 result=dict(key=key,name=observed(p.get('display_name')) or key,roles=observed(doc.get('roles')),description=observed(p.get('max_level_description')) or observed(p.get('description')) or observed(definition.get('description')),description_arguments=p.get('description_arguments'),definition=definition,params=doc.get('params'),kpi=doc.get('kpi'),quality=r.get('quality','missing') if doc else 'missing',image=None)
             if len(self.cache)>128:self.cache.clear()
             self.cache[key]=result
-        if key is not None:
+        if key is not None and with_image:
             # Cache document data, not game paths across asset updates. The image
             # reader owns its build-keyed local cache.
             return dict(result,image=self.garage.local_image(['gui/maps/icons/tankmen/skills/big/'+key+'.png'],'crew-images',key))
