@@ -1407,7 +1407,14 @@ def ref_version_hash():
     raise Unavailable('Game version hash unavailable')
 
 def ref_request(raw,cfg,session,account,revision,version_hash,now):
-    req=json.loads(raw)
+    def pairs(seq):
+        out={}
+        for k,v in seq:
+            if k in out:raise ValueError('Duplicate request key')
+            out[k]=v
+        return out
+    def invalid_constant(v):raise ValueError('Invalid numeric value')
+    req=json.loads(raw,object_pairs_hook=pairs,parse_constant=invalid_constant)
     required=set(('schema','id','revision','expires','tasks','installation','region','game_version','version_hash','session','account','catalogue'))
     if not isinstance(req,dict) or set(req)!=required or req['schema']!=1 or req['installation']!=cfg[2] or req['region']!=cfg[1] or req['game_version']!=cfg[3] or req['version_hash']!=version_hash or req['session']!=session or req['account']!=account:return None
     if not ref_positive(req['revision']) or req['revision']>revision or not isinstance(req['expires'],(float,)+integer_types) or not now<=req['expires']<=now+185:return None

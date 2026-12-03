@@ -219,11 +219,11 @@ class DataServices:
         self.player_summary=self.player.status(verify=True)
         self.log.record('Normal' if self.player_summary['status']=='Verified' else 'Error','Database','PLAYER_DB_CHECK',self.player_summary['status'])
         return self.player_summary
-    def check_reference(self,game,cancel,current=lambda:True):
+    def check_reference(self,game,cancel,current=lambda:True,retry=False):
         result=self.reference.check(game,cancel,current=current)
         if 'game_patch' in result:
             try:
-                result['reconciliation']=self.reconciler.prepare(game,cancel,current)
+                result['reconciliation']=self.reconciler.prepare(game,cancel,current,retry=retry)
             except Exception as exc:
                 self.log.error('Catalogue','RECONCILIATION_FAILED','Reconciliation deferred; saved definitions preserved',exception=exc)
                 result['reconciliation']={'status':'Reconciliation incomplete'}

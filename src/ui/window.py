@@ -274,8 +274,8 @@ class Window(QMainWindow,UpdatePage):
         if not game:
             self.reference_label.setText('Select the World of Tanks folder in Settings to enable reference checks.');return
         if not self.reference_requested and (not self.settings.flag('reference_auto') or time.monotonic()<self.reference_next):return
-        self.reference_requested=False;self.reference_next=time.monotonic()+120
-        self.db_start('Reference maintenance',lambda cancel:self.data.check_reference(game,cancel,current=lambda:self.settings.values['game_path']==game))
+        retry=self.reference_requested;self.reference_requested=False;self.reference_next=time.monotonic()+120
+        self.db_start('Reference maintenance',lambda cancel:self.data.check_reference(game,cancel,current=lambda:self.settings.values['game_path']==game,retry=retry))
     def connector_page(self,l):
         l.addWidget(label('Read-only Connector '+CONNECTOR_VERSION,'heading'))
         l.addWidget(label('Set and save the World of Tanks folder in Settings. Select your actual account region. Close the game before installing or updating the Connector.'))

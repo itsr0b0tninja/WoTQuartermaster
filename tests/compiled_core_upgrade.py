@@ -1,4 +1,4 @@
-"""Verify actual A-v0.2.3.1 helper updating to separately compiled A-v0.2.3.2.
+"""Verify actual A-v0.2.3.2 helper updating to separately compiled A-v0.2.4.
 Synthetic catalogue and account; no private data, no game files.
 """
 import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
@@ -14,8 +14,8 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
-assert VERSION=='A-v0.2.3.1'
-NEXT='A-v0.2.3.2'
+assert VERSION=='A-v0.2.3.2'
+NEXT='A-v0.2.4'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
@@ -43,7 +43,7 @@ def main():
         with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(new_exe,dest)):
             token=u.prepare(root,backups,manifest,['desktop'],threading.Event())
         tx=u.transaction(root,token)
-        obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed')
+        obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed');u.save_json(obsolete/'plan.json',{'old_test_plan':True})
         unfinished=u.transaction(root,'2'*32);shutil.copytree(tx,unfinished)
         u.save_json(root/'updates'/'active.json',{'token':token})
     finally:log.close()
@@ -62,13 +62,17 @@ def main():
         deadline=time.monotonic()+90
         while time.monotonic()<deadline:
             content=(root/'logs'/'quartermaster.log').read_text(encoding='utf-8',errors='replace')
-            if 'REFERENCE_CHECK_COMPLETE' in content and 'STAGING_CLEANUP' in content:break
+            if 'RECONCILIATION_PREPARED' in content and 'STAGING_CLEANUP' in content:break
             time.sleep(.2)
-        assert 'HEALTH_CONFIRMED' in content and 'REFERENCE_CHECK_COMPLETE' in content and 'STAGING_CLEANUP' in content,content[-12000:]
+        assert 'HEALTH_CONFIRMED' in content and 'RECONCILIATION_PREPARED' in content and 'STAGING_CLEANUP' in content,content[-12000:]
         assert content.index('HEALTH_CONFIRMED')<content.index('REFERENCE_HASH_START')
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
         assert reopened.pack.lookup('qm_local_definition',['scripts.pkg/'+name])[0]['sha256']==digest(new)
         assert reopened.pack.rule('rule')['value']=={'example':True}
+        with closing(sqlite3.connect(root/'database'/'reference-current.sqlite3')) as current:
+            assert current.execute('SELECT count(*) FROM members').fetchone()[0]==1
+            assert current.execute('SELECT count(*) FROM entities').fetchone()[0]>=1
+            assert '45' in current.execute('SELECT fields FROM entities').fetchone()[0]
         assert not obsolete.exists() and unfinished.exists() and tx.exists()
         assert Settings(root).flag('safe_modules')
         assert not Settings(root).flag('update_checks')

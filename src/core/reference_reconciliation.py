@@ -5,12 +5,12 @@ database is bound to an exact active pack and completed local file comparison.
 No older observation is presented as current merely because it still exists.
 """
 from __future__ import annotations
-import hashlib,json,math,sqlite3,threading,time
+import hashlib,json,math,re,sqlite3,threading,time
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 from .qmpack import canonical,digest
-from .reference_fields import classify,records
+from .reference_fields import classify,records,NATIONS
 from .backups import unsafe
 from .foundation import atomic_text,game_candidate
 from .reference_maintenance import SECTION,rows,read_state,version_digest,Gate
@@ -20,20 +20,20 @@ ITEMS={'vehicles','chassis','turrets','guns','engines','radios','ammunition','eq
 TERMINAL={'observed','partial','unavailable','rejected'}
 def dump(x):return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False)
 def positive(x):return type(x) is int and 0<x<=0xffffffff
-def exact_id(s):return isinstance(s,str) and s.isdecimal() and len(s)<=10 and positive(int(s))
+def exact_id(s):return isinstance(s,str) and re.fullmatch(r'[0-9]{1,10}',s) is not None and positive(int(s))
 def task_key(task):return digest(dump(task).encode('ascii'))
 def shape_task(task):
     if not isinstance(task,dict):raise ValueError('Invalid reference task')
     cat=task.get('category');identity=task.get('identity')
     if set(task)=={'category','identity'}:
         if cat in ITEMS|{'vehicle_context','maps'} and exact_id(identity):return
-        if cat=='crew_perks' and isinstance(identity,str) and 0<len(identity)<=128 and identity.isidentifier():return
+        if cat=='crew_perks' and isinstance(identity,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',identity) is not None:return
         if cat=='rules' and identity=='global':return
     if set(task)=={'category','identity','modules'} and cat=='configurations' and exact_id(identity):
         m=task['modules']
         if isinstance(m,dict) and set(m)=={'chassis','engine','radio','fuelTank','turrets'} and all(positive(m[k]) for k in ('chassis','engine','radio','fuelTank')) and isinstance(m['turrets'],list) and 0<len(m['turrets'])<=16 and all(isinstance(v,list) and len(v)==2 and all(positive(i) for i in v) for v in m['turrets']):return
     if set(task)=={'category','identity','item_category','item_id'} and cat=='fitting' and exact_id(identity) and task['item_category'] in ('equipment','consumables') and positive(task['item_id']):return
-    if set(task)=={'category','identity','target','nation'} and cat=='resolve' and task['target'] in ITEMS|{'maps','crew_perks'} and isinstance(identity,str) and 0<len(identity)<=200 and all(c.isalnum() or c in '_:-.' for c in identity) and (task['nation'] is None or isinstance(task['nation'],str) and len(task['nation'])<=20 and task['nation'].isalpha()):return
+    if set(task)=={'category','identity','target','nation'} and cat=='resolve' and task['target'] in ITEMS|{'maps','crew_perks'} and isinstance(identity,str) and re.fullmatch(r'[A-Za-z0-9_:.~-]{1,200}',identity) is not None and (task['nation'] is None or task['nation'] in NATIONS):return
     raise ValueError('Unsupported reference request')
 
 def decoded_members(pack,gate):
@@ -63,7 +63,7 @@ class Reconciler:
     def __init__(self,catalogue,log):
         self.catalogue=catalogue;self.log=log
         self.path=catalogue.root/'reference-current.sqlite3'
-        self.lock=threading.RLock();self.last={'status':'Not reconciled'}
+        self.lock=catalogue.lock;self.last={'status':'Not reconciled'}
     def connect(self):
         if unsafe(self.path):raise ValueError('Unsafe reference database')
         db=sqlite3.connect(self.path,timeout=15)
@@ -106,7 +106,7 @@ class Reconciler:
     def refresh_status(self,db):
         self.last=dict(self.summarize(db),catalogue=self.catalogue.sha)
         return dict(self.last)
-    def prepare(self,game,cancel,current=lambda:True,closed=None):
+    def prepare(self,game,cancel,current=lambda:True,closed=None,retry=False):
         game=game_candidate(game)
         if game is None:return {'status':'Game folder unavailable'}
         from .updater import game_closed
@@ -118,7 +118,10 @@ class Reconciler:
         if not state or state.get('version_sha256')!=version_digest(game):return {'status':'File comparison required'}
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
-            if meta:return self.refresh_status(db)
+            if meta:
+                if retry:
+                    with db:db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE status IN ('partial','unavailable')")
+                return self.refresh_status(db)
             # Only changed source members are read/normalised. Old links are
             # streamed from the existing pack; no new game-file audit.
             members={};sources={};record_members={};affected_records=set()
@@ -285,13 +288,13 @@ class Reconciler:
             if unsafe(req_path) or unsafe(resp_path):raise ValueError('Unsafe reference exchange file')
             binding=dict(installation=metadata['installation'],region=metadata['region'],game_version=metadata['patch'],version_hash=meta['version_hash'],session=snapshot['session'],account=snapshot['account'],catalogue=meta['catalogue'])
             row=db.execute('SELECT request FROM exchange WHERE id=1').fetchone()
-            request=json.loads(row[0]) if row else None
+            request=json.loads(row[0]) if row else None;reply_accepted=False
             with db:
                 if request and all(request.get(k)==v for k,v in binding.items()) and now<=request['expires']:
                     if resp_path.exists():
                         reply=obj(read_bytes(resp_path,64*1024*1024))
                         if isinstance(reply,dict) and reply.get('request')==request:
-                            self.apply_response(db,request,reply,now);request=None
+                            self.apply_response(db,request,reply,now);request=None;reply_accepted=True
                             self.log.debug('Catalogue','REFERENCE_RESPONSE_ACCEPTED','Targeted game information saved')
                     if request:
                         # A restart or interrupted file write must not strand a
@@ -310,7 +313,8 @@ class Reconciler:
                     request=dict(schema=1,id=uuid4().hex,revision=snapshot['revision'],expires=now+180,tasks=[dict(key=k,task=json.loads(v)) for k,v in selected],**binding)
                     db.execute('INSERT OR REPLACE INTO exchange VALUES(1,?)',(dump(request),))
                     db.executemany('UPDATE tasks SET attempts=attempts+1 WHERE key=?',[(k,) for k,_ in selected])
-            self.refresh_status(db)
+            out=self.refresh_status(db)
+            if reply_accepted:self.log.normal('Catalogue','RECONCILIATION_PROGRESS',f"Answered={out['observed']+out['rejected']}; waiting={out['waiting']}; review={out['review']}; affected files pending={out['pending_members']}")
             if request:
                 atomic_bytes(req_path,dump(request).encode('ascii'))
             elif req_path.exists():
@@ -356,7 +360,11 @@ class Reconciler:
         if type(limit) is not int or not 1<=limit<=1000 or type(offset) is not int or offset<0 or not isinstance(category,str) or not isinstance(identity,str):raise ValueError('Invalid current reference query')
         if not self.path.exists():return self.historical_native(category,identity,limit,offset) if category!='file' else {'quality':'not_reconciled','records':[]}
         with self.lock,closing(self.connect()) as db:
-            if not self.active(db):return {'quality':'not_reconciled','records':[]}
+            meta=self.active(db)
+            if not meta:return {'quality':'not_reconciled','records':[]}
+            try:
+                if not self.active(db,Path(meta['game'])):return {'quality':'stale','records':[]}
+            except (OSError,ValueError):return {'quality':'stale','records':[]}
             if category=='file':
                 m=db.execute('SELECT sha,change_type,category,nation,note FROM members WHERE member=?',(identity,)).fetchone()
                 if m is None:return {'quality':'historical_or_unknown','records':[]}
