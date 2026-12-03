@@ -234,10 +234,10 @@ class DataServices:
         if name=='core_data_current':return self.reconciler.read(*args,**kw)
         if name=='core_data_lookup':
             pack=self.catalogue.pack
-            return None if pack is None else pack.lookup(*args,**kw)
+            return self.reconciler.lookup(*args,**kw)
         if name=='core_data_source':
             pack=self.catalogue.pack
-            return None if pack is None else pack.source_rows(*args,**kw)
+            return self.reconciler.source(*args,**kw)
         if name=='core_data_rule':
             pack=self.catalogue.pack
             return None if pack is None else pack.rule(*args,**kw)
