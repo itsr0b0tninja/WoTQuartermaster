@@ -16,6 +16,8 @@ class ReconciliationTests(unittest.TestCase):
           ('file_records',['id','category','nation','name','source_id'],[[10,'vehicles','usa','TestTank',1]]),
           ('identity_links',['native_row','category','identity','file_record'],[[20,'vehicles','129',10]]),
           ('native_row_headers',['id','category','identity'],[[20,'vehicles','129']]),
+          ('data_file_fields',['id','record_id','field','value_json','unit','source_id','path','status'],[[30,10,'speed',1,None,1,'/root/speed[0]','file_value']]),
+          ('value_pool',['id','value'],[[1,'"40"']]),
         ]
         with closing(sqlite3.connect(p)) as db,db:
             for i,(name,cols,rows) in enumerate(sections,3):
@@ -47,30 +49,33 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(self.cat.pack.rule('rule')['value'],{'example':True})
         self.assertEqual(self.check()['hashed'],0)
         self.assertEqual(self.prepare()['waiting'],1)
-    def test_response_and_dependency_expansion(self):
+    def test_response_never_expands_configurations_or_fitting(self):
         self.prepare();req=self.exchange();self.assertEqual(len(req['tasks']),1)
         task=req['tasks'][0];self.assertEqual(task['task'],{'category':'vehicle_context','identity':'129'})
         m=dict(chassis=130,engine=133,radio=135,fuelTank=136,turrets=[[131,132]])
-        row=dict(vehicle_id=129,catalogue={'identity':{'intCD':{'value':129}}},context={'vehicle_id':129},configurations=[m],research_edges=[{'target':258,'xp':1234}],fitting_items=[['equipment',251]])
+        row=dict(vehicle_id=129,catalogue={'identity':{'intCD':{'value':129}}},context={'vehicle_id':129},configurations=[m]*100,research_edges=[{'target':258,'xp':1234}],fitting_items=[['equipment',251]]*500)
         reply=dict(key=task['key'],status='observed',data=row,error=None)
         self.response(req,[dict(reply,data=dict(row,vehicle_id=999))])
         with self.assertRaises(ValueError):self.exchange()
-        self.response(req,[reply]);next_req=self.exchange()
-        self.assertEqual({t['task']['category'] for t in next_req['tasks']},{'configurations','fitting'})
+        self.response(req,[reply]);self.assertIsNone(self.exchange())
         self.assertEqual(self.r.read('research','129')['records'][0]['data'][0]['xp'],1234)
-        self.r=Reconciler(self.cat,Log())
-        self.assertEqual(self.prepare()['waiting'],2)
-        (self.folder/'reference-request.json').unlink()
-        self.assertEqual(self.exchange(),next_req)
-        replies=[]
-        for entry in next_req['tasks']:
-            t=entry['task']
-            data={'modules':m,'status':'calculated','parameters':{'speed':45}} if t['category']=='configurations' else {'vehicle_id':129,'item_id':251,'category':'equipment','slots':[{'slot':0,'result':{'allowed':True}}]}
-            replies.append(dict(key=entry['key'],status='observed',data=data,error=None))
-        self.response(next_req,replies);self.assertIsNone(self.exchange())
         self.assertEqual(self.prepare()['waiting'],0)
-        self.assertEqual(self.prepare()['pending_members'],0)
-        self.assertEqual(self.r.read('configurations','129')['records'][0]['data']['parameters']['speed'],45)
+        self.assertEqual(self.prepare()['requests'],1)
+    def test_same_values_changed_file_no_requests(self):
+        self.put('scripts.pkg',{fixtures.A:b'<root> <speed>40</speed> </root>'})
+        self.assertEqual(self.check()['pending'],1)
+        s=self.prepare();self.assertEqual(s['waiting'],0);self.assertEqual(s['changed_fields'],0)
+    def test_old_run_queue_discarded(self):
+        self.prepare()
+        with closing(self.r.connect()) as db,db:
+            db.execute("UPDATE meta SET value='1' WHERE key='schema'")
+            for i in range(100):
+                db.execute("INSERT INTO tasks(key,request,status) VALUES(?,?,'pending')",(str(i),'{}'))
+        s=self.prepare();self.assertEqual(s['waiting'],1);self.assertEqual(s['requests'],1)
+    def test_field_delta(self):
+        self.prepare()
+        r=self.r.read('field_changes','scripts.pkg/'+fixtures.A)['records']
+        self.assertEqual([(v['old'],v['new']) for v in r],[('40','45')])
     def test_session_change_preserves_pending(self):
         self.prepare();req=self.exchange();self.snap['session']='d'*32
         now=time.time();self.assertIsNone(self.exchange(now))

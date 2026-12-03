@@ -115,7 +115,7 @@ class Reconciler:
         tasks=dict(db.execute('SELECT status,count(*) FROM tasks GROUP BY status'))
         waiting=tasks.get('pending',0);review=tasks.get('partial',0)+tasks.get('unavailable',0)
         unresolved=db.execute("SELECT count(*) FROM members m WHERE m.note!='' OR EXISTS(SELECT 1 FROM dependencies d JOIN tasks t ON t.key=d.task WHERE d.member=m.member AND t.status NOT IN ('observed','rejected'))").fetchone()[0]
-        return dict(status='Waiting for game information' if waiting else 'Review needed' if unresolved or review else 'Reconciliation complete',files=n,entities=entities,requests=sum(tasks.values()),waiting=waiting,review=review,pending_members=unresolved,observed=tasks.get('observed',0),rejected=tasks.get('rejected',0))
+        return dict(status='Waiting for game information' if waiting else 'Review needed' if unresolved or review else 'Reconciliation complete',files=n,entities=entities,changed_fields=db.execute("SELECT count(*) FROM field_changes WHERE status='file_observed'").fetchone()[0],direct_updates=db.execute('SELECT count(*) FROM fact_updates').fetchone()[0],requests=sum(tasks.values()),waiting=waiting,review=review,pending_members=unresolved,observed=tasks.get('observed',0),rejected=tasks.get('rejected',0))
     def status(self):
         # UI reads cached summary only; workers own disk operations.
         if self.last.get('catalogue')!=self.catalogue.sha:return {'status':'Not reconciled'}
@@ -163,7 +163,20 @@ class Reconciler:
                 for f in source_dicts(pack,'data_file_fields',gate):
                     if f['source_id'] in sources:fields_by_member[sources[f['source_id']]].append(f)
                 pool_ids={f['value_json'] for fs in fields_by_member.values() for f in fs}
-                pool={v['id']:json.loads(v['value']) for v in source_dicts(pack,'value_pool',gate) if v['id'] in pool_ids}
+                pool={v['id']:json.loads(v['value']) for v in source_dicts(pack,'value_pool',gate) if v['id'] in pool_ids and v['value']!=''}
+                # The actual QMPACK stores large pooled values separately.
+                nested={v['value_id']:v for v in source_dicts(pack,'nested_values',gate) if v['value_id'] in pool_ids}
+                parts=defaultdict(list)
+                for v in source_dicts(pack,'nested_parts',gate):
+                    if v['value_id'] in nested:parts[v['value_id']].append((v['ordinal'],v['chunk_id']))
+                chunk_ids={i for ps in parts.values() for _,i in ps}
+                chunks={v['id']:v['chunk'] for v in source_dicts(pack,'nested_chunks',gate) if v['id'] in chunk_ids}
+                for ident,meta in nested.items():
+                    ps=sorted(parts[ident])
+                    if [i for i,_ in ps]!=list(range(len(ps))) or any(i not in chunks for _,i in ps):raise ValueError('Incomplete pooled field')
+                    raw=''.join(chunks[i] for _,i in ps).encode('utf-8')
+                    if len(raw)!=meta['raw_bytes'] or digest(raw)!=meta['raw_sha256']:raise ValueError('Pooled field checksum mismatch')
+                    pool[ident]=json.loads(raw)
                 changed=defaultdict(list);known=set();unresolved=set();seen_fields=set()
                 for member,info,node in decoded_members(pack,gate):
                     gate.check()
@@ -173,9 +186,7 @@ class Reconciler:
                         if f['field']=='base_price':continue
                         fid=f['id'];known.add(member)
                         old=pool.get(f['value_json'])
-                        if f['value_json'] not in pool:
-                            try:old=self.historical_value(pack,f['value_json'])
-                            except (ValueError,KeyError):unresolved.add(member);continue
+                        if f['value_json'] not in pool:unresolved.add(member);continue
                         child=definition_at(node,f['path'])
                         if child is None:
                             unresolved.add(member)
@@ -245,8 +256,8 @@ class Reconciler:
                     for ec,en,name,role in db.execute('SELECT category,nation,name,role FROM entities WHERE member=?',(member,)).fetchall():
                         if role not in ('vehicle_definition','national_list_entry','shared_definition','component_entry','definition_entry'):continue
                         target='vehicles' if ec=='vehicle_list' else ec
-                        if target not in ITEMS or (ec,en,name.lower()) in historical_names:continue
-                        if info[1]!='added':continue
+                        if target not in ITEMS or (ec,en,name.lower()) in historical_names or (target,en,name.lower()) in historical_names:continue
+                        if info[1]!='added' or not member.startswith('scripts.pkg/'):continue
                         task={'category':'resolve','identity':name,'target':target,'nation':en}
                         try:shape_task(task)
                         except ValueError:continue
@@ -264,6 +275,9 @@ class Reconciler:
                 gate.check(force=True)
                 if self.catalogue.sha!=sha or version_digest(game)!=state['version_sha256']:raise ValueError('Reference source changed while reconciling')
                 db.executemany('INSERT INTO meta VALUES(?,?)',dict(schema=str(SCHEMA),catalogue=sha,game=str(game),version_hash=state['version_sha256'],patch=state['summary']['game_patch']).items())
+            # Discard the obsolete request envelope after the new plan commits.
+            req=self.catalogue.root.parent/'cache'/'connector'/'reference-request.json'
+            if not unsafe(req) and req.is_file():req.unlink()
             out=self.refresh_status(db)
             self.log.normal('Catalogue','RECONCILIATION_PREPARED',f"Files={out['files']}; records={out['entities']}; targeted requests={out['requests']}")
             return out

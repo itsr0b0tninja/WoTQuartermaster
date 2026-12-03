@@ -266,7 +266,7 @@ class Window(QMainWindow,UpdatePage):
         self.reference_button.setEnabled(not busy and self.data.catalogue.pack is not None)
         self.reference_history.setEnabled(bool(self.reference_result.get('history')))
         rec=self.data.reconciler.status();msg='Reconciliation: '+rec['status']
-        if 'files' in rec:msg+=f"\nDefinitions applied: {rec['files']} | Current records: {rec['entities']}\nGame requests: {rec['observed']+rec['rejected']} answered | {rec['waiting']} waiting | {rec['review']} need review\nFiles awaiting native verification: {rec['pending_members']}"
+        if 'files' in rec:msg+=f"\nDefinitions applied: {rec['files']} | Changed stored fields: {rec.get('changed_fields',0)} | Direct updates: {rec.get('direct_updates',0)}\nGame requests: {rec['observed']+rec['rejected']} answered | {rec['waiting']} waiting | {rec['review']} need review\nFiles awaiting native verification: {rec['pending_members']}"
         if rec.get('waiting'):msg+='\nEnter the garage to collect only missing changed information.'
         self.reconciliation_label.setText(msg)
         if busy or self.data.catalogue.pack is None:return
