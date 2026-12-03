@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.3.1",
+      "version": "A-v0.2.3.2",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.3.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.3.1/WoTQuartermaster.exe",
-      "size": 52003398,
-      "sha256": "2403fd02c98d27f9f5cd2f845f08422af30d12c57790329db07011235115dc5f",
-      "min_core": "A-v0.2.3",
-      "max_core": "A-v0.2.3.1",
+      "release": "A-v0.2.3.2",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.3.2/WoTQuartermaster.exe",
+      "size": 52006540,
+      "sha256": "aa684d88136422ee31efe1b5834a8c44b3da600344f578729153a3cffc48addf",
+      "min_core": "A-v0.2.3.1",
+      "max_core": "A-v0.2.3.2",
       "player_schema": 1,
-      "notes": "Disk-backed resumable reference maintenance; native-derived reconciliation pending."
+      "notes": "Catalogue compatibility, responsive navigation and staging cleanup."
     }
   }
 }
