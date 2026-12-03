@@ -2,7 +2,7 @@
 The pre-filled pack is the base; active replacements are committed in the
 existing reference-current.sqlite3 transaction. No game data is embedded.
 """
-import json, re
+import json, re, hashlib, zlib
 from collections import defaultdict
 
 
@@ -15,13 +15,14 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS effective_rows(section TEXT NOT NULL, row_key TEXT NOT NULL, first_key TEXT NOT NULL, row_json TEXT, PRIMARY KEY(section,row_key));
         CREATE INDEX IF NOT EXISTS effective_source ON effective_rows(section,first_key);
         CREATE TABLE IF NOT EXISTS effective_indices(name TEXT NOT NULL,row_key TEXT NOT NULL,row_json TEXT NOT NULL,PRIMARY KEY(name,row_key));
+        CREATE TABLE IF NOT EXISTS compact_values(id INTEGER PRIMARY KEY,sha TEXT NOT NULL UNIQUE,payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS effective_sequence(section TEXT PRIMARY KEY,next_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS effective_documents(category TEXT NOT NULL,identity TEXT NOT NULL,data TEXT NOT NULL,quality TEXT NOT NULL,PRIMARY KEY(category,identity));
     ''')
 
 
 def clear(db):
-    for table in ('effective_rows','effective_indices','effective_documents','effective_sequence'):
+    for table in ('effective_rows','effective_indices','effective_documents','effective_sequence','compact_values'):
         db.execute('DELETE FROM '+table)
 
 
@@ -45,11 +46,39 @@ def new_id(db,section):
 
 
 def pooled(db,pack,value):
-    k=new_id(db,'value_pool');put(db,pack,'value_pool',{'id':k,'value':j(value)});return k
+    raw=j(value).encode('utf-8');h=hashlib.sha256(raw).hexdigest()
+    row=db.execute('SELECT id FROM compact_values WHERE sha=?',(h,)).fetchone()
+    if row is not None:return row[0]
+    k=new_id(db,'value_pool')
+    db.execute('INSERT INTO compact_values VALUES(?,?,?)',(k,h,zlib.compress(raw,6)))
+    return k
+
+
+def pool_text(db,k):
+    row=db.execute('SELECT sha,payload FROM compact_values WHERE id=?',(k,)).fetchone()
+    if row is None:raise ValueError('Missing local pooled value '+str(k))
+    raw=zlib.decompress(row[1])
+    if hashlib.sha256(raw).hexdigest()!=row[0]:raise ValueError('Local value checksum mismatch')
+    return raw.decode('utf-8')
+
+
+def same(a,b):
+    # The Master Collector preserves booleans separately from numbers.
+    if type(a) is bool or type(b) is bool:return type(a) is type(b) and a==b
+    if isinstance(a,dict) and isinstance(b,dict):return a.keys()==b.keys() and all(same(a[k],b[k]) for k in a)
+    if isinstance(a,list) and isinstance(b,list):return len(a)==len(b) and all(same(x,y) for x,y in zip(a,b))
+    return a==b
+
+
+def value(db,pack,k,baseline):
+    if type(k) is int and k<0:return json.loads(pool_text(db,k))
+    return baseline(pack,k)
 
 
 def source(db,pack,section,first,limit=100):
     if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid source query limit')
+    if section=='value_pool' and type(first) is int and first<0:
+        return [{'id':first,'value':pool_text(db,first)}]
     old=pack.source_rows(section,first,limit) if section in pack.sections else []
     replacements=dict(db.execute('SELECT row_key,row_json FROM effective_rows WHERE section=? AND first_key=?',(section,j(first))))
     out=[]
@@ -86,7 +115,12 @@ def lookup(db,pack,name,values,limit=100):
         k=row[pk];replacement=db.execute('SELECT row_json FROM effective_rows WHERE section=? AND row_key=?',(section,j(k))).fetchone()
         if replacement:
             if replacement[0] is None:continue
-            changed=json.loads(replacement[0]);row={c:changed.get(c,row.get(c)) for c in keys}
+            changed=json.loads(replacement[0])
+            # Native semantic index keys are the original decoded symbols;
+            # the fact source row uses integer symbol IDs. Never replace keys.
+            if name=='native_semantic':
+                if 'value_id' in row:row=dict(row,value_id=changed['value_id'])
+            else:row={c:changed.get(c,row.get(c)) for c in keys}
         if [row.get(c) for c in keys[:len(values)]]==list(values):out.append(row);seen.add(k)
     for (encoded,) in db.execute('SELECT row_json FROM effective_indices WHERE name=?',(name,)):
         row=json.loads(encoded)
@@ -126,53 +160,155 @@ def price_value(value,integer):
     return {'credits':amount} if amount is not None else None
 
 
-def patch_document(db,pack,cat,ident,data,quality,baseline):
-    """Make native replies visible through the original catalogue/source APIs.
-    Preserve existing fields that were not supplied by the targeted observation.
-    """
-    def merge(old,new):
-        if not isinstance(new,dict):return new
+def merge(old,new):
+    # A failed/optional probe is not evidence of a change. Keep the
+    # previously stored value until an actual replacement is observed.
+    if new is None:return old
+    if isinstance(new,dict):
+        if 'status' in new and 'value' in new and new.get('status')!='observed':return old
         if not isinstance(old,dict):old={}
         out=dict(old)
         for k,v in new.items():
-            if isinstance(v,dict) and v.get('status') in ('unavailable','error') and v.get('value') is None:
-                # An unavailable current value is not an observed old value.
+            if k in ('field_errors','fitting_vehicles','configuration_error','fitting_error'):continue
+            if k in ('base_buy','base_sell') and isinstance(v,dict):
+                # The observed currency breakdown is a complete value.
                 out[k]=v
-            elif k=='field_errors':out[k]=v
-            else:out[k]=merge(out.get(k),v)
+            elif v is not None:out[k]=merge(out.get(k),v)
         return out
-    found=db.execute('SELECT data FROM effective_documents WHERE category=? AND identity=?',(cat,ident)).fetchone()
-    old=json.loads(found[0]) if found else baseline(cat,ident)
+    if isinstance(new,list) and isinstance(old,list) and len(new)==len(old):
+        return [merge(o,n) for o,n in zip(old,new)]
+    return new
+
+
+def read_document(db,pack,cat,ident,baseline,baseline_value):
+    row=db.execute('SELECT data,quality FROM effective_documents WHERE category=? AND identity=?',(cat,ident)).fetchone()
+    if row is None:return None
+    marker=json.loads(row[0]);old=baseline(cat,ident)
+    if 'delta' in marker:
+        return merge(old,value(db,pack,marker['delta'],baseline_value)),row[1]
+    if 'fallback' in marker:
+        r=source(db,pack,'native_document_fallback',marker['fallback'],1)
+        if not r:raise ValueError('Missing updated document')
+        return value(db,pack,r[0]['value_id'],baseline_value),row[1]
+    rid=marker['parts'];out=dict(old or {})
+    # Read only changed parts from the sparse database, not a second copy
+    # of the original native record.
+    for (encoded,) in db.execute("SELECT row_json FROM effective_rows WHERE section='native_document_parts' AND first_key=? AND row_json IS NOT NULL",(j(rid),)):
+        p=json.loads(encoded)
+        out[json.loads(p['key_json'])]=value(db,pack,p['value_id'],baseline_value)
+    return out,row[1]
+
+
+def patch_document(db,pack,cat,ident,data,quality,baseline,baseline_value):
+    prior=read_document(db,pack,cat,ident,baseline,baseline_value)
+    original=baseline(cat,ident)
+    old=prior[0] if prior is not None else original
     current=merge(old,data)
-    db.execute('INSERT OR REPLACE INTO effective_documents VALUES(?,?,?,?)',(cat,ident,j(current),quality))
-    if 'native_row_headers' not in pack.sections:return current
-    headers=lookup(db,pack,'native_catalogue',[cat,ident],100)
-    if not headers:
-        rid=new_id(db,'native_row_headers');header=dict(id=rid,category=cat,identity=ident,filename='local-reference',line_number=0,has_document=1,status='current')
-        put(db,pack,'native_row_headers',header);add_indices(db,'native_row_headers',header)
-        headers=[header]
-    # Item catalogue and vehicle_context have one native document per identity.
-    # Do not overwrite ambiguous configuration records with the same vehicle ID.
-    if len(headers)!=1:return current
-    rid=headers[0]['id']
-    prior=source(db,pack,'native_document_parts',rid,1000)
-    remaining={json.loads(r['key_json']):r for r in prior}
-    # Preserve existing part IDs and order; update only changed values.
-    ordinal=max((r['ordinal'] for r in prior),default=-1)+1
-    for k,v in current.items():
-        r=remaining.get(k)
-        if r is not None:
-            if isinstance(old,dict) and k in old and old[k]==v:continue
-            put(db,pack,'native_document_parts',dict(r,value_id=pooled(db,pack,v)))
+    if not isinstance(current,dict):raise ValueError('Invalid native document')
+    # No row is written merely because the game returned a second copy.
+    changed={k:v for k,v in current.items() if not isinstance(old,dict) or k not in old or not same(old[k],v)}
+    if not changed and prior is not None:return current
+    if 'native_row_headers' not in pack.sections:
+        delta={k:v for k,v in current.items() if not isinstance(original,dict) or k not in original or not same(original[k],v)}
+        marker={'delta':pooled(db,pack,delta)}
+    else:
+        headers=lookup(db,pack,'native_catalogue',[cat,ident],100)
+        if len(headers)>1:raise ValueError('Ambiguous native document: '+cat+'/'+ident)
+        if not headers:
+            rid=new_id(db,'native_row_headers')
+            header=dict(id=rid,category=cat,identity=ident,filename='local-reference',line_number=0,has_document=1,status='current')
+            put(db,pack,'native_row_headers',header);add_indices(db,'native_row_headers',header)
+        else:rid=headers[0]['id']
+        prior_parts=source(db,pack,'native_document_parts',rid,1000)
+        fallback=source(db,pack,'native_document_fallback',rid,1)
+        if fallback and not prior_parts:
+            if changed:put(db,pack,'native_document_fallback',dict(fallback[0],value_id=pooled(db,pack,current)))
+            marker={'fallback':rid}
         else:
-            put(db,pack,'native_document_parts',dict(row_id=rid,ordinal=ordinal,key_json=j(k),value_id=pooled(db,pack,v)))
-            ordinal+=1
+            by_key={json.loads(r['key_json']):r for r in prior_parts}
+            ordinal=max((r['ordinal'] for r in prior_parts),default=-1)+1
+            # New records contain all supplied fields. Existing records
+            # retain their original part IDs and only replace changed parts.
+            for k,v in changed.items():
+                part=by_key.get(k)
+                if part is None:
+                    part=dict(row_id=rid,ordinal=ordinal,key_json=j(k));ordinal+=1
+                put(db,pack,'native_document_parts',dict(part,value_id=pooled(db,pack,v)))
+            marker={'parts':rid}
+    db.execute('INSERT OR REPLACE INTO effective_documents VALUES(?,?,?,?)',(cat,ident,j(marker),quality))
     return current
 
 
-def update_fact(db,pack,fact,value):
-    put(db,pack,'native_fact_values',dict(fact,value_id=pooled(db,pack,value)))
+def update_fact(db,pack,fact,new,baseline_value=None):
+    old=source(db,pack,'native_fact_values',fact['id'],1)
+    if old:fact=old[0]
+    if baseline_value is not None and same(value(db,pack,fact['value_id'],baseline_value),new):return False
+    put(db,pack,'native_fact_values',dict(fact,value_id=pooled(db,pack,new)))
+    return True
 
+
+MISSING=object()
+
+
+def observed(v):
+    if isinstance(v,dict) and 'status' in v and 'value' in v:
+        if v['status']!='observed':return MISSING
+        v=v['value']
+    if v is None or v=='' or isinstance(v,dict) and ('raw' in v or v.get('nonfinite')):return MISSING
+    return v
+
+
+def native_accessor(doc,accessor,category,identity):
+    """The exact accessor forms emitted by Master Collector 0.8.1.
+    Context module/shot identities are checked before any field is used.
+    An unfamiliar or missing path is never guessed.
+    """
+    if not isinstance(doc,dict):return MISSING
+    fixed={'item.buyPrices.itemPrice.defPrice':'base_buy','item.sellPrices.itemPrice.defPrice':'base_sell',
+           'item.getKpi()':'kpi','item.getVehicleLevelRange()':'vehicle_level_range',
+           'tankmen.ROLES_BY_SKILLS.get(name)':'roles','skill.params':'params','skill.kpi':'kpi','supplemental_perk(name)':'presentation'}
+    if accessor in fixed:return observed(doc.get(fixed[accessor]))
+    if accessor.startswith('item.descriptor.'):
+        return observed((doc.get('descriptor') or {}).get(accessor[len('item.descriptor.'):]))
+    if accessor.startswith('item.'):
+        k=accessor[len('item.'):]
+        x=observed((doc.get('identity') or {}).get(k))
+        return observed((doc.get('rules') or {}).get(k)) if x is MISSING else x
+    for prefix in ('ArenaType.g_cache[key].','tankmen.getSkillsConfig().getSkill(name).'):
+        if accessor.startswith(prefix):return observed((doc.get('definition') or {}).get(accessor[len(prefix):]))
+    if accessor.startswith('stock.parameter_provider.'):
+        return observed((doc.get('stock_parameters') or {}).get(accessor[len('stock.parameter_provider.'):]))
+    prefix='stock.descriptor.type.'
+    if not accessor.startswith(prefix):return MISSING
+    path=accessor[len(prefix):]
+    m=re.fullmatch(r'(chassis|engines|radios|fuelTanks)\[(\d+)\]\.(.+)',path)
+    try:
+        if m:
+            obj=doc['modules'][m[1]][int(m[2])];field=m[3]
+        else:
+            m=re.fullmatch(r'turrets\[(\d+)\]\[(\d+)\](?:\.(guns|secondaryGuns)\[(\d+)\])?\.(.+)',path)
+            if not m:return observed((doc.get('type') or {}).get(path))
+            entry=doc['turret_groups'][int(m[1])][int(m[2])]
+            obj=entry['turret'] if m[3] is None else entry['guns' if m[3]=='guns' else 'secondary_guns'][int(m[4])]
+            field=m[5]
+        shot=re.fullmatch(r'shots\[(\d+)\]\.shot\.(.+)',field)
+        if shot:
+            s=obj['shots'][int(shot[1])]
+            if str(s.get('shell_id'))!=str(identity):return MISSING
+            return observed(s['shot'].get(shot[2]))
+        if str(observed(obj.get('compactDescr')))!=str(identity):return MISSING
+        return observed(obj.get(field))
+    except (TypeError,KeyError,IndexError,AttributeError):return MISSING
+
+
+def compact(db,log,path):
+    size=db.execute('PRAGMA page_size').fetchone()[0]
+    free=db.execute('PRAGMA freelist_count').fetchone()[0]*size
+    before=db.execute('PRAGMA page_count').fetchone()[0]*size
+    if free>=8*1024*1024 and free>=before//8:
+        db.execute('VACUUM')
+    after=db.execute('PRAGMA page_count').fetchone()[0]*size
+    log.normal('Catalogue','REFERENCE_STORAGE',f'Active reference changes: {after:,} bytes; reclaimed {before-after:,} bytes; unique local values {db.execute("SELECT count(*) FROM compact_values").fetchone()[0]}')
 
 def load_pool(pack,rows,gate,ids):
     import hashlib
@@ -240,22 +376,27 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
             n=definition_at(node,r['path']) if node is not None else None
             missing=n is None or rid in deleted
             v=local_price(n,integer,kids) if r['field']=='base_price' else parsed(n,r['unit']) if not missing else None
-            if not missing and old==v:continue
+            if not missing and same(old,v):continue
             if not missing and r['field']=='base_price' and v is None:missing=True
             if missing:put(db,pack,'data_file_fields',r,True)
-            else:replace_field(db,pack,r,v)
-            db.execute('INSERT OR REPLACE INTO field_changes VALUES(?,?,?,?,?,?,?,?)',(fid,member,rid,r['field'],r['path'],j(old),None if missing else j(v),'removed' if missing else 'file_observed'))
+            else:newrow=replace_field(db,pack,r,v)
+            # The old and new values already exist in their pools. Do not
+            # duplicate a potentially large XML subtree in the change log.
+            db.execute('INSERT OR REPLACE INTO field_changes VALUES(?,?,?,?,?,?,?,?)',(fid,member,rid,r['field'],r['path'],j(r['value_json']),None if missing else j(newrow['value_json']),'removed' if missing else 'file_observed'))
             changed[rid].append((member,fid,r['field'],old,v));counts['changed_fields']+=1
         for r in definitions[member]:
             n=definition_at(node,r['path']) if node is not None else None
             if n is None:put(db,pack,'data_definitions',r,True);continue
-            v=typed(n)
-            if pool.get(r['definition_json'])!=v or r['sha256']!=info[0]:
+            old=pool.get(r['definition_json'])
+            v=n if isinstance(old,dict) and 'name' in old and ('type' in old or 'children' in old) else typed(n)
+            if not same(old,v) or r['sha256']!=info[0]:
                 put(db,pack,'data_definitions',dict(r,sha256=info[0],definition_json=pooled(db,pack,v)));counts['definitions']+=1
         for r in parameters[member]:
             n=definition_at(node,r['path']) if node is not None else None
             if n is None:put(db,pack,'data_parameters',r,True)
-            elif pool.get(r['value_json'])!=typed(n):put(db,pack,'data_parameters',dict(r,value_json=pooled(db,pack,typed(n))));counts['parameters']+=1
+            else:
+                v=parsed(n,r.get('unit'))
+                if not same(pool.get(r['value_json']),v):put(db,pack,'data_parameters',dict(r,value_json=pooled(db,pack,v)));counts['parameters']+=1
         if node is None:continue
         # Add genuinely new source records and newly introduced fields. The
         # stored raw XML is authoritative even where no native mapping exists.
@@ -278,6 +419,9 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
             # Raw field path plus its value is sufficient; do not duplicate
             # existing typed/unit fields with the same XML path.
             for k,f in fs.items():
+                # Raw XML is already preserved in the compressed saved
+                # definition. Only Collector-interpreted fields belong here.
+                if k.startswith('/'):continue
                 normalized=re.sub(r'\[\d+\]','',f['path'])
                 if normalized in oldpaths:continue
                 field=f.get('field',k);fid=new_id(db,'data_file_fields')
