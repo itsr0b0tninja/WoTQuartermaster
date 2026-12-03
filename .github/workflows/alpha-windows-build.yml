@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.2.4.4; retry startup gate with diagnostic logging.
+# Approved A-v0.2.4.4; retry after verified smoke-test close guard race.
 on:
   workflow_dispatch:
   push:

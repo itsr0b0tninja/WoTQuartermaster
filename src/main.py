@@ -87,10 +87,18 @@ def main(argv=None):
                 QTimer.singleShot(500,update_health)
             if restored and not args.smoke_test:QTimer.singleShot(0,lambda:window.notify_restore_result(restored))
             if args.smoke_test:
+                def finish_smoke():
+                    # Navigation can schedule staging maintenance. The normal
+                    # close guard correctly refuses while an updater job is
+                    # present; retry after polling instead of stranding CI.
+                    if window.db_job is not None or window.backup_job is not None or window.update_job is not None or window.connector_installing:
+                        QTimer.singleShot(100,finish_smoke);return
+                    if not window.close():QTimer.singleShot(100,finish_smoke)
                 def smoke():
                     if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:
                         QTimer.singleShot(100,smoke); return
-                    window.navigate('Settings'); window.navigate('Modules'); window.navigate('Updates'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True); window.close()
+                    window.navigate('Settings'); window.navigate('Modules'); window.navigate('Updates'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True)
+                    finish_smoke()
                 QTimer.singleShot(500,smoke)
             result=app.exec(); clean=result==0
         finally:sys.excepthook=previous_hook
