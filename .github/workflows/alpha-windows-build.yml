@@ -1,15 +1,12 @@
 name: Alpha Windows test and build
-# Approved A-v0.3.3 Research; verify new settings with new reader after old-helper upgrade.
+# Manual test/build only; A-v0.3.3 verified and published.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/alpha-windows-build.yml']
 concurrency:
   group: alpha-release
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
   connector:
@@ -157,57 +154,3 @@ jobs:
             dist/garage.qmodule.sha256
           if-no-files-found: error
 
-  publish:
-    needs: windows
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          name: WoTQuartermaster-alpha-test-build
-          path: dist
-      - name: Verify and publish tested release
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag=A-v0.3.3
-          git fetch origin main
-          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -Fx "VERSION = '$tag'" src/core/foundation.py
-          for asset in WoTQuartermaster.exe garage.qmodule research.qmodule; do
-            (cd dist && tr -d '\r' < "$asset.sha256" | sha256sum -c -)
-          done
-          jq -e '.components.desktop.version=="A-v0.3.2.1" and .components.desktop.sha256=="113109a691547894b0dd5e841eb1c0c87b20867df2f2de9718dea7eed698f349" and .components["module:garage"].sha256=="1474cb3f6827efe5cdd369735a4c753e69047cb5c69384765f95dbf2a5f5c9fe" and .components["module:crew"].sha256=="26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581" and .components["module:inventory"].sha256=="c95bc7666ae985ab0247773b8e9c596f05359d20d51202044ff3ce171b54e1d1"' components.json
-          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
-          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 dist/garage.qmodule dist/garage.qmodule.sha256 dist/research.qmodule dist/research.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Research" --notes 'Research 0.1.0 and Garage 0.1.4: shared research catalogue, direct prerequisites, bounded alternative paths, account-specific costs and optional Free XP calculations. Connector 0.1.11, Inventory 0.1.1, Crew 0.1.0 and schema 1 unchanged. Update All. No private data distributed. Live acceptance pending.' --prerelease --latest=false
-          git fetch origin "refs/tags/$tag:refs/tags/$tag"
-          test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/verified-release"
-          for asset in WoTQuartermaster.exe garage.qmodule research.qmodule; do
-            gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern "$asset" --dir "$RUNNER_TEMP/verified-release"
-            cmp "dist/$asset" "$RUNNER_TEMP/verified-release/$asset"
-          done
-          hash="$(sha256sum dist/WoTQuartermaster.exe | cut -d' ' -f1)"
-          size="$(stat -c '%s' dist/WoTQuartermaster.exe)"
-          ghash="$(sha256sum dist/garage.qmodule | cut -d' ' -f1)"
-          gsize="$(stat -c '%s' dist/garage.qmodule)"
-          rhash="$(sha256sum dist/research.qmodule | cut -d' ' -f1)"
-          rsize="$(stat -c '%s' dist/research.qmodule)"
-          jq --arg v "$tag" --arg sha "$hash" --argjson size "$size" --arg gsha "$ghash" --argjson gsize "$gsize" --arg rsha "$rhash" --argjson rsize "$rsize" --arg base "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/$tag/" '.components.desktop={version:$v,asset:"WoTQuartermaster.exe",release:$v,url:($base+"WoTQuartermaster.exe"),size:$size,sha256:$sha,min_core:"A-v0.3.2.1",max_core:"A-v0.3.3",player_schema:1,notes:"Research; Connector 0.1.11 unchanged."} | .components["module:garage"]={version:"0.1.4",asset:"garage.qmodule",release:$v,url:($base+"garage.qmodule"),size:$gsize,sha256:$gsha,min_core:"A-v0.3.3",max_core:"A-v0.3.4",player_schema:1,notes:"Optional Research tab; existing views retained."} | .components["module:research"]={version:"0.1.0",asset:"research.qmodule",release:$v,url:($base+"research.qmodule"),size:$rsize,sha256:$rsha,min_core:"A-v0.3.3",max_core:"A-v0.3.4",player_schema:1,notes:"Read-only shared research catalogue and cost calculations."}' components.json > components.next.json
-          mv components.next.json components.json
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add components.json
-          git commit -m 'Advertise verified A-v0.3.3 release'
-          git push origin HEAD:main
-          git fetch origin main
-          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
-          echo "VERIFIED_RELEASE_PUBLISHED $tag $hash $size"
-          echo "VERIFIED_GARAGE_PUBLISHED 0.1.4 $ghash $gsize"
-          echo "VERIFIED_RESEARCH_PUBLISHED 0.1.0 $rhash $rsize"
