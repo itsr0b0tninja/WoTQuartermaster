@@ -226,7 +226,8 @@ class DataServices:
                 result['reconciliation']=self.reconciler.prepare(game,cancel,current,retry=retry)
             except Exception as exc:
                 self.log.error('Catalogue','RECONCILIATION_FAILED','Reconciliation deferred; saved definitions preserved',exception=exc)
-                result['reconciliation']={'status':'Reconciliation incomplete'}
+                self.reconciler.last={'status':'Database update failed — see Debug log','catalogue':self.catalogue.sha,'errors':[str(exc)[:300]]}
+                result['reconciliation']=dict(self.reconciler.last)
         return result
     def read_service(self,name,*args,**kw):
         # No arbitrary SQL or caller-selected account. Absent data stays absent.

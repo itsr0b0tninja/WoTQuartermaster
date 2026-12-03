@@ -266,6 +266,7 @@ class ReferenceMaintenance:
     def __init__(self,catalogue,log):
         self.catalogue=catalogue;self.log=log;self.path=catalogue.root/'reference-maintenance.json';self.stage=catalogue.root/'.qmpack-reference-progress.sqlite3';self.last={'status':'Not checked'}
     def check(self,game,cancel,current=lambda:True,closed=game_closed):
+        self.last={'status':'Checking game files for updates'}
         def result(status,**kw):
             self.last=dict(status=status,**{k:v for k,v in kw.items() if k!='history'})
             return dict(kind='reference-maintenance',status=status,**kw)
@@ -293,7 +294,8 @@ class ReferenceMaintenance:
                 # Phase 1: complete the fingerprint inventory before decoding.
                 resumed=c.execute('SELECT count(*) FROM sources').fetchone()[0]
                 self.log.normal('Catalogue','REFERENCE_HASH_START',f'Sources={len(inv)}; resumed sources={resumed}')
-                for source,st in inv.items():
+                for nsource,(source,st) in enumerate(inv.items(),1):
+                    self.last={'status':f'Checking game files: package/source {nsource} of {len(inv)}'}
                     gate.check()
                     if c.execute('SELECT 1 FROM sources WHERE name=?',(source,)).fetchone():continue
                     with c:
@@ -328,6 +330,7 @@ class ReferenceMaintenance:
                 for n in pending:
                     source=n if n.startswith('res/') else n.split('/',1)[0]
                     by_source.setdefault(source,set()).add(n)
+                self.last={'status':f'Extracting {len(wanted)} changed game definitions'}
                 for source,names in by_source.items():
                     gate.check()
                     for name,size,f in member_entries(root,source,gate):
@@ -336,6 +339,7 @@ class ReferenceMaintenance:
                         disk_room(self.catalogue.root)
                         raw=f.read(MAX_MEMBER+1)
                         if len(raw)!=size or digest(raw)!=wanted[name]:raise Deferred('Definition changed after fingerprint comparison')
+                        self.last={'status':f'Extracting changed game definitions: {len(done)+1} of {len(wanted)}'}
                         fmt,node=xml_decode(raw)
                         # Iterencode avoids building an additional full JSON string.
                         encoder=json.JSONEncoder(ensure_ascii=True,separators=(',',':'),allow_nan=False)
@@ -377,6 +381,7 @@ class ReferenceMaintenance:
                             for b in iter(lambda:inp.read(1024*1024),b''):gate.check();out.write(b)
                         write_overlay(p,staged_rows(c),meta,gate)
                         fence();disk_room(self.catalogue.root,p.stat().st_size)
+                        self.last={'status':'Saving and validating changed game definitions'}
                         self.catalogue.install(p,gate,before_activate=fence)
                         self.log.normal('Catalogue','REFERENCE_GENERATION_ACTIVATED',f'Changed definitions={changed}; pending reconciliation={len(new)}')
                     finally:p.unlink(missing_ok=True)

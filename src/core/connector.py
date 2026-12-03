@@ -10,8 +10,8 @@ from .backups import unsafe
 from . import updater
 from .battle_inbox import BattleInbox
 
-VERSION='0.1.6'
-SUPPORTED_VERSIONS={'0.1.5',VERSION}
+VERSION='0.1.7'
+SUPPORTED_VERSIONS={'0.1.5','0.1.6',VERSION}
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -320,7 +320,7 @@ class Connector:
             self.last_coverage=health
         battle_summary=self.battle_inbox.collect(self.scope,m,data.get('battle_collection'),cancel,now)
         self.last=(*marker,s['revision']);self.last_digest=digest
-        if self.reconciler is not None and m['version']==VERSION:
+        if self.reconciler is not None and m['version'] in ('0.1.6',VERSION):
             try:self.reconciler.exchange(self.folder,game,m,s,now,cancel)
             except Exception as exc:self.log.error('Catalogue','REFERENCE_EXCHANGE_DEFERRED','Targeted game request deferred; account collection retained',exception=exc)
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())

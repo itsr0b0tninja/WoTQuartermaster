@@ -1,4 +1,4 @@
-"""Verify actual A-v0.2.4.1 helper updating to separately compiled A-v0.2.4.2.
+"""Verify actual A-v0.2.4.2 helper updating to separately compiled A-v0.2.4.3.
 Synthetic catalogue and account; no private data, no game files.
 """
 import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
@@ -14,8 +14,8 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
-assert VERSION=='A-v0.2.4.1'
-NEXT='A-v0.2.4.2'
+assert VERSION=='A-v0.2.4.2'
+NEXT='A-v0.2.4.3'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
@@ -72,7 +72,7 @@ def main():
         with closing(sqlite3.connect(root/'database'/'reference-current.sqlite3')) as current:
             assert current.execute('SELECT count(*) FROM members').fetchone()[0]==1
             assert current.execute('SELECT count(*) FROM entities').fetchone()[0]>=1
-            assert '45' in current.execute('SELECT fields FROM entities').fetchone()[0]
+            assert current.execute("SELECT count(*) FROM entities WHERE fields!='{}'").fetchone()[0]==0
         assert not obsolete.exists() and unfinished.exists() and tx.exists()
         assert Settings(root).flag('safe_modules')
         assert not Settings(root).flag('update_checks')

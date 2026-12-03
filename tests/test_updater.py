@@ -17,7 +17,7 @@ class Updates(unittest.TestCase):
         (self.root/u.EXE).write_bytes(b'MZold')
     def entry(self,key,data,v=None):
         asset=u.EXE if key=='desktop' else key[7:]+'.qmodule'
-        v=v or ('A-v0.2.4.2' if key=='desktop' else '0.1.1')
+        v=v or ('A-v0.2.4.3' if key=='desktop' else '0.1.1')
         tag=v if key=='desktop' else 'module-test-'+v
         return dict(version=v,asset=asset,release=tag,url=u.RELEASE+tag+'/'+asset,size=len(data),sha256=hashlib.sha256(data).hexdigest(),min_core='A-v0.1.4',max_core='A-v0.2.4.99',player_schema=1,notes='Synthetic test')
     def manifest(self,key,e):return u.parse_manifest(json.dumps(dict(schema=2,components={key:e})).encode())

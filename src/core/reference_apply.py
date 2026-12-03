@@ -71,6 +71,7 @@ def same(a,b):
 
 
 def value(db,pack,k,baseline):
+    if k is None:return None
     if type(k) is int and k<0:return json.loads(pool_text(db,k))
     return baseline(pack,k)
 
@@ -120,10 +121,17 @@ def lookup(db,pack,name,values,limit=100):
             # the fact source row uses integer symbol IDs. Never replace keys.
             if name=='native_semantic':
                 if 'value_id' in row:row=dict(row,value_id=changed['value_id'])
+                if 'status' in row and 'status' in changed:
+                    if type(row['status']) is int:row['status']=changed['status']
+                    elif 'symbols' in pack.sections:
+                        sym=pack.source_rows('symbols',changed['status'],1)
+                        if sym:row['status']=sym[0]['value']
             else:row={c:changed.get(c,row.get(c)) for c in keys}
         if [row.get(c) for c in keys[:len(values)]]==list(values):out.append(row);seen.add(k)
     for (encoded,) in db.execute('SELECT row_json FROM effective_indices WHERE name=?',(name,)):
         row=json.loads(encoded)
+        tomb=db.execute('SELECT row_json FROM effective_rows WHERE section=? AND row_key=?',(section,j(row[pk]))).fetchone()
+        if tomb and tomb[0] is None:continue
         if row[pk] not in seen and [row.get(c) for c in keys[:len(values)]]==list(values):out.append(row);seen.add(row[pk])
     return out[:limit]
 
@@ -165,7 +173,8 @@ def merge(old,new):
     # previously stored value until an actual replacement is observed.
     if new is None:return old
     if isinstance(new,dict):
-        if 'status' in new and 'value' in new and new.get('status')!='observed':return old
+        if 'status' in new and 'value' in new:
+            return new if new.get('status')=='observed' and new['value'] is not None else old
         if not isinstance(old,dict):old={}
         out=dict(old)
         for k,v in new.items():
@@ -176,7 +185,14 @@ def merge(old,new):
             elif v is not None:out[k]=merge(out.get(k),v)
         return out
     if isinstance(new,list) and isinstance(old,list) and len(new)==len(old):
-        return [merge(o,n) for o,n in zip(old,new)]
+        def identity(x):
+            if not isinstance(x,dict):return None
+            for k in ('compactDescr','intCD','shell_id'):
+                if k in x:
+                    v=x[k];return v.get('value') if isinstance(v,dict) else v
+            if isinstance(x.get('turret'),dict):return identity(x['turret'])
+            return None
+        return [merge(o if identity(o)==identity(n) else None,n) for o,n in zip(old,new)]
     return new
 
 
@@ -239,11 +255,13 @@ def patch_document(db,pack,cat,ident,data,quality,baseline,baseline_value):
     return current
 
 
-def update_fact(db,pack,fact,new,baseline_value=None):
+def update_fact(db,pack,fact,new,baseline_value=None,observed_status=None):
     old=source(db,pack,'native_fact_values',fact['id'],1)
     if old:fact=old[0]
-    if baseline_value is not None and same(value(db,pack,fact['value_id'],baseline_value),new):return False
-    put(db,pack,'native_fact_values',dict(fact,value_id=pooled(db,pack,new)))
+    status=fact['status'] if observed_status is None else observed_status
+    equal=baseline_value is not None and same(value(db,pack,fact['value_id'],baseline_value),new)
+    if equal and status==fact['status']:return False
+    put(db,pack,'native_fact_values',dict(fact,status=status,value_id=fact['value_id'] if equal else pooled(db,pack,new)))
     return True
 
 
@@ -306,9 +324,10 @@ def compact(db,log,path):
     free=db.execute('PRAGMA freelist_count').fetchone()[0]*size
     before=db.execute('PRAGMA page_count').fetchone()[0]*size
     if free>=8*1024*1024 and free>=before//8:
-        db.execute('VACUUM')
+        try:db.execute('VACUUM')
+        except Exception as exc:log.error('Catalogue','REFERENCE_COMPACTION_FAILED','Changed values saved; unused space could not be reclaimed',exception=exc)
     after=db.execute('PRAGMA page_count').fetchone()[0]*size
-    log.normal('Catalogue','REFERENCE_STORAGE',f'Active reference changes: {after:,} bytes; reclaimed {before-after:,} bytes; unique local values {db.execute("SELECT count(*) FROM compact_values").fetchone()[0]}')
+    log.normal('Catalogue','REFERENCE_STORAGE',f'Active reference changes: {after:,} bytes; reclaimed {before-after:,} bytes; unique local values {db.execute("SELECT count(*) FROM compact_values").fetchone()[0]}; compressed value payload {db.execute("SELECT coalesce(sum(length(payload)),0) FROM compact_values").fetchone()[0]:,} bytes')
 
 def load_pool(pack,rows,gate,ids):
     import hashlib
@@ -372,7 +391,7 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
         for r in fields[member]:
             gate.check();fid=r['id'];rid=r['record_id'];old=pool.get(r['value_json'])
             if r['value_json'] not in pool:raise ValueError('Missing stored field value')
-            existing_fields[rid].add(re.sub(r'\[\d+\]','',r['path']))
+            existing_fields[rid].add((r['field'],re.sub(r'\[\d+\]','',r['path'])))
             n=definition_at(node,r['path']) if node is not None else None
             missing=n is None or rid in deleted
             v=local_price(n,integer,kids) if r['field']=='base_price' else parsed(n,r['unit']) if not missing else None
@@ -390,7 +409,7 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
             old=pool.get(r['definition_json'])
             v=n if isinstance(old,dict) and 'name' in old and ('type' in old or 'children' in old) else typed(n)
             if not same(old,v) or r['sha256']!=info[0]:
-                put(db,pack,'data_definitions',dict(r,sha256=info[0],definition_json=pooled(db,pack,v)));counts['definitions']+=1
+                put(db,pack,'data_definitions',dict(r,sha256=info[0],definition_json=r['definition_json'] if same(old,v) else pooled(db,pack,v)));counts['definitions']+=1
         for r in parameters[member]:
             n=definition_at(node,r['path']) if node is not None else None
             if n is None:put(db,pack,'data_parameters',r,True)
@@ -416,6 +435,10 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
                 if role in ('vehicle_definition','national_list_entry','shared_definition','component_entry','definition_entry'):new_entities.append((member,r))
             rid=r['id']
             oldpaths=existing_fields[rid]
+            price=fs.get('price')
+            if price is not None:
+                pr=local_price(definition_at(node,price['path']),integer,kids)
+                if pr is not None:fs=dict(fs,base_price={'field':'base_price','value':pr,'unit':'currency','path':price['path']})
             # Raw field path plus its value is sufficient; do not duplicate
             # existing typed/unit fields with the same XML path.
             for k,f in fs.items():
@@ -423,10 +446,14 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
                 # definition. Only Collector-interpreted fields belong here.
                 if k.startswith('/'):continue
                 normalized=re.sub(r'\[\d+\]','',f['path'])
-                if normalized in oldpaths:continue
-                field=f.get('field',k);fid=new_id(db,'data_file_fields')
+                field=f.get('field',k);path_key=(field,normalized)
+                if path_key in oldpaths or f['value'] is None or f['value']=='':continue
+                fid=new_id(db,'data_file_fields')
                 row=dict(__original_rowid__=fid,id=fid,record_id=rid,field=field,value_json=pooled(db,pack,f['value']),unit=f['unit'],source_id=sid,path=f['path'],status='local_file_value')
-                put(db,pack,'data_file_fields',row);add_indices(db,'data_file_fields',row);oldpaths.add(normalized);counts['added_fields']+=1
+                put(db,pack,'data_file_fields',row);add_indices(db,'data_file_fields',row);oldpaths.add(path_key);counts['added_fields']+=1
+                if rid>=0:
+                    db.execute('INSERT OR REPLACE INTO field_changes VALUES(?,?,?,?,?,?,?,?)',(fid,member,rid,field,f['path'],j(None),j(row['value_json']),'added'))
+                    changed[rid].append((member,fid,field,None,f['value']))
                 # Do not treat whole newly represented raw structures as a
                 # change to an already-known native field.
     return dict(changed=changed,records=rec_by_id,new_entities=new_entities,removed=removed,counts=dict(counts))

@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.6'
+VERSION = '0.1.7'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -233,7 +233,7 @@ class Probe(object):
         except Exception as exc:
             if len(self.errors)>=256:label='additional_errors'
             self.errors[label] = type(exc).__name__
-            self.details[label] = {'status': 'unavailable' if isinstance(exc, (Unavailable, AttributeError)) else 'error', 'exception': type(exc).__name__, 'field': label}
+            self.details[label] = {'status': 'unavailable' if isinstance(exc, (Unavailable, AttributeError)) else 'error', 'exception': type(exc).__name__, 'field': label, 'message': name_text(exc)[:160]}
             return None
 
     def attrs(self, obj, names, prefix):
@@ -1361,18 +1361,11 @@ def ref_collect(items,task):
     if cat=='vehicle_context':
         ref_item(items,'vehicles',cd)
         item=native_item(items,'vehicles',ident);ctx=native_vehicle(items,ident)
-        configs=[];config_error=None
-        try:
-            stock=items.getStockVehicle(cd);configs=list(candidates(stock))
-        except Exception as exc:config_error=type(exc).__name__
-        fits=[];fit_error=None
-        try:
-            for target in ('equipment','consumables'):
-                fits.extend([[target,i] for i in ref_ids(items,target)])
-        except Exception as exc:fit_error=type(exc).__name__
+        # Maintenance refreshes the requested stock/context record only.
+        # Configuration and fitting lists are unrelated to this observation.
         edges=ref_research(ctx)
-        data=dict(vehicle_id=cd,catalogue=item,context=ctx,configurations=configs,research_edges=edges,fitting_items=fits,configuration_error=config_error,fitting_error=fit_error)
-        complete=bool(ctx.get('stock_parameters') and ctx.get('stock_modules') and configs and not config_error and not fit_error and edges is not None and all(e['status']=='observed_tuple' for e in edges))
+        data=dict(vehicle_id=cd,catalogue=item,context=ctx,research_edges=edges)
+        complete=bool(ctx.get('stock_parameters') and ctx.get('stock_modules'))
         return ('observed' if complete else 'partial'),data
     if cat=='configurations':
         ref_item(items,'vehicles',cd);stock=items.getStockVehicle(cd)
@@ -1386,9 +1379,6 @@ def ref_collect(items,task):
     ref_item(items,cat,cd)
     data=native_item(items,cat,ident)
     complete=bool(data.get('descriptor')) or cat=='vehicles'
-    if cat in ('equipment','consumables'):
-        try:data['fitting_vehicles']=ref_ids(items,'vehicles')
-        except Exception as exc:data['fitting_error']=type(exc).__name__;complete=False
     return ('observed' if complete else 'partial'),data
 
 def ref_version_hash():
@@ -1471,7 +1461,7 @@ class ReferenceRequests(object):
                 if self.ready() is None or time.time()>req['expires']:break
                 entry=req['tasks'][len(self.results)]
                 try:status,data=ref_collect(items,entry['task']);error=None
-                except Exception as exc:status='unavailable';data=None;error=type(exc).__name__
+                except Exception as exc:status='unavailable';data=None;error=(type(exc).__name__+': '+name_text(exc))[:160]
                 self.results.append(dict(key=entry['key'],status=status,data=data,error=error))
             if len(self.results)==len(req['tasks']):
                 if self.ready() is None or account_key(BigWorld.player())!=req['account'] or time.time()>req['expires']:return

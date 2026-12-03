@@ -122,7 +122,7 @@ class Reconciler:
         waiting=tasks.get('pending',0);review=tasks.get('partial',0)+tasks.get('unavailable',0)+tasks.get('rejected',0)
         unresolved=db.execute("SELECT count(*) FROM members m WHERE m.note!='' OR EXISTS(SELECT 1 FROM dependencies d JOIN tasks t ON t.key=d.task WHERE d.member=m.member AND t.status!='observed')").fetchone()[0]
         errors=[f"{json.loads(req)['category']}/{json.loads(req)['identity']}: {err or status}" for req,status,err in db.execute("SELECT request,status,error FROM tasks WHERE status IN ('partial','unavailable','rejected') ORDER BY key LIMIT 3")]
-        return dict(errors=errors,status='Launch World of Tanks to finish updating' if waiting else 'Update incomplete — game information unavailable' if unresolved or review else 'Database up to date',files=n,entities=entities,changed_fields=db.execute('SELECT count(*) FROM field_changes').fetchone()[0],direct_updates=db.execute('SELECT count(*) FROM effective_rows').fetchone()[0],requests=sum(tasks.values()),waiting=waiting,review=review,pending_members=unresolved,observed=tasks.get('observed',0),rejected=tasks.get('rejected',0))
+        return dict(errors=errors,status='Launch World of Tanks to finish updating' if waiting else 'Update incomplete — game information unavailable' if unresolved or review else 'Database up to date',files=n,entities=entities,changed_fields=db.execute('SELECT count(*) FROM field_changes').fetchone()[0],direct_updates=db.execute("SELECT count(*) FROM effective_rows WHERE section IN ('data_file_fields','native_fact_values','native_document_parts','native_document_fallback')").fetchone()[0],requests=sum(tasks.values()),waiting=waiting,review=review,pending_members=unresolved,observed=tasks.get('observed',0),rejected=tasks.get('rejected',0))
     def status(self):
         # UI reads cached summary only; workers own disk operations.
         if self.last.get('catalogue')!=self.catalogue.sha:return {'status':'Not reconciled'}
@@ -143,6 +143,8 @@ class Reconciler:
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
             if meta:
+                if db.execute('PRAGMA freelist_count').fetchone()[0]*db.execute('PRAGMA page_size').fetchone()[0]>=8*1024*1024:
+                    active_data.compact(db,self.log,self.path)
                 if retry:
                     with db:db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE status IN ('partial','unavailable','rejected')")
                 return self.refresh_status(db)
@@ -172,14 +174,14 @@ class Reconciler:
                 from collections import defaultdict
                 links=defaultdict(set)
                 affected=set(changed)|{x['id'] for _,x in changes['removed']}
-                for l in source_dicts(pack,'identity_links',gate):
+                for l in source_dicts(pack,'identity_links',gate) if affected else ():
                     if l['file_record'] in affected:links[l['file_record']].add((l['category'],l['identity']))
                 # Reuse the exact invariant equivalences in the existing database.
                 by_field={fid:(member,field,old,new) for values in changed.values() for member,fid,field,old,new in values}
                 eq=defaultdict(set)
-                for e in source_dicts(pack,'file_native_equivalence',gate):
+                for e in source_dicts(pack,'file_native_equivalence',gate) if by_field else ():
                     if e['field_id'] in by_field:eq[e['fact_id']].add(e['field_id'])
-                symbols={x['id']:x['value'] for x in source_dicts(pack,'symbols',gate)}
+                symbols={x['id']:x['value'] for x in source_dicts(pack,'symbols',gate)} if members else {}
                 applied=set();patches={}
                 if eq:
                     for fact in source_dicts(pack,'native_fact_values',gate):
@@ -314,12 +316,15 @@ class Reconciler:
             for k in h[1]:observations[ob['fact_id']].append((k,h[0],category,accessor))
         if not observations:return
         count=0
+        observed_id=next((i for i,v in symbols.items() if v=='observed'),None)
         for f in source_dicts(pack,'native_fact_values',gate):
             obs=observations.get(f['id'])
             if not obs:continue
             identity=symbols[f['identity']];field=symbols[f['field']]
+            # An observed replacement must also carry its actual status.
+            mapped=dict(f,observed_status_id=observed_id)
             db.executemany('INSERT OR IGNORE INTO task_observations VALUES(?,?,?,?,?,?,?,?)',
-                [(k,f['id'],rowcat,cat,identity,accessor,field,dump(f)) for k,rowcat,cat,accessor in obs])
+                [(k,f['id'],rowcat,cat,identity,accessor,field,dump(mapped)) for k,rowcat,cat,accessor in obs])
             count+=len(obs)
         self.log.debug('Catalogue','REFERENCE_MAPPING_READY',f'{count} existing native field links for affected requests')
 
@@ -364,7 +369,8 @@ class Reconciler:
         for fid,(fact,v,accessor) in candidates.items():
             if fid in conflicts:
                 errors.append('Conflicting observed values for '+accessor);continue
-            if active_data.update_fact(db,pack,fact,v,self.historical_value):count+=1
+            observed_status=fact.pop('observed_status_id',None)
+            if active_data.update_fact(db,pack,fact,v,self.historical_value,observed_status):count+=1
         return count,errors
 
     def required_missing(self,task,data,fields,mappings):
@@ -402,7 +408,7 @@ class Reconciler:
             if relevant:
                 if not any(seen(docs.get(rc),accessor,c,ident) for rc,c,ident,accessor in relevant):missing.append(field+': '+', '.join(sorted({v[3] for v in relevant}))+' unavailable')
             else:
-                access={'level':'item.level','damage/armor':'item.descriptor.damage'}.get(field,'item.descriptor.'+field)
+                access={'level':'item.level','damage/armor':'item.descriptor.damage','unlocks':'item.descriptor.unlocksDescrs'}.get(field,'item.descriptor.'+field)
                 if cat=='maps':access='ArenaType.g_cache[key].'+field
                 elif cat=='crew_perks':access='tankmen.getSkillsConfig().getSkill(name).'+field
                 if not seen(doc,access) and not seen(doc,'item.'+field):missing.append(field+': no observed value at '+access)

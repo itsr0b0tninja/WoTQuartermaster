@@ -265,10 +265,25 @@ class Window(QMainWindow,UpdatePage):
         busy=self.update_health_pending or self.db_job is not None or self.backup_job is not None or self.update_job is not None or self.update_shutdown or self.connector_installing or self.backups.pending.exists()
         self.reference_button.setEnabled(not busy and self.data.catalogue.pack is not None)
         self.reference_history.setEnabled(bool(self.reference_result.get('history')))
-        rec=self.data.reconciler.status();msg='Reconciliation: '+rec['status']
-        if 'files' in rec:msg+=f"\nDefinitions applied: {rec['files']} | Changed stored fields: {rec.get('changed_fields',0)} | Direct updates: {rec.get('direct_updates',0)}\nGame requests: {rec['observed']+rec['rejected']} answered | {rec['waiting']} waiting | {rec['review']} need review\nFiles awaiting native verification: {rec['pending_members']}"
-        if rec.get('waiting'):msg+='\nEnter the garage to collect only missing changed information.'
+        rec=self.data.reconciler.status()
+        status=rec['status']
+        if rec.get('waiting'):
+            connected=self.connector_state.get('state','').startswith('Connected')
+            status='Collecting missing game information' if connected else 'Open World of Tanks and enter the garage'
+        msg='Database maintenance: '+status
+        if 'files' in rec:
+            msg+=f"\nFile changes processed: {rec['files']} files | {rec.get('changed_fields',0)} changed values"
+            total=rec['requests'];done=total-rec['waiting']
+            if total:msg+=f"\nGame information: {done} of {total} requests finished ({rec['observed']} successful, {rec['review']} incomplete)"
+            if rec.get('waiting'):
+                msg+='\nKeep Quartermaster open. Collection pauses during battles.' if connected else '\nAction required: enter the garage with Quartermaster open.'
+            elif rec.get('review') or rec.get('pending_members'):
+                msg+='\nNo more requests running. Some required information could not be updated. See Debug log.'
+            elif rec['status']=='Database up to date':msg+='\nNo action required.'
+        if rec.get('errors'):msg+='\n'+ '\n'.join(rec['errors'])
         self.reconciliation_label.setText(msg)
+        if self.db_action=='Reference maintenance' and self.db_job is not None:
+            self.reference_label.setText(self.data.reference.last.get('status','Checking game files'))
         if busy or self.data.catalogue.pack is None:return
         game=self.settings.values['game_path']
         if not game:
