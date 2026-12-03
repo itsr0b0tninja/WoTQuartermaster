@@ -4,6 +4,9 @@ from .garage import obj,seq,positive,number,observed,config_row,NATIONS
 ROLES={'commander':'Commander','gunner':'Gunner','driver':'Driver','radioman':'Radio operator','loader':'Loader'}
 def count(x):return x if type(x) is int and 0<=x<=10000 else None
 def level(x):return x if number(x) and 0<=x<=100 else None
+def efficiency(x):
+    # Native skillsEfficiency is a fraction; -1 explicitly means untrained.
+    return 100*x if number(x) and 0<=x<=1 else None
 def role(x):return ROLES.get(x,x if isinstance(x,str) else 'Unknown') if isinstance(x,str) else 'Unknown'
 def choose(records,key):
     base=obj(records.get(key));partial=obj(records.get(key+'.partial'))
@@ -25,11 +28,16 @@ def perk_slots(c):
         avail=count(new[0]) if isinstance(new,list) and len(new)==2 else None
         partial=level(new[1]) if isinstance(new,list) and len(new)==2 else None
         free=count(c.get('newFreeSkillsCount'))
+        # Native maxSkillsCount excludes free slots; newSkillsCount includes
+        # the last newly earned partial skill (fullOnly=False).
+        maximum=maximum+free_count+free if maximum is not None and free_count is not None and free is not None else None
         for i in range(len(selected),min(maximum,100)) if maximum is not None else []:
             offset=i-len(selected)
             if avail is None or free is None:status='Unknown';pct=None
-            elif offset<free+avail:status='Available to select';pct=100
-            elif offset==free+avail and partial is not None and 0<partial<100:status='Unselected / training';pct=partial
+            elif offset<free:status='Available to select';pct=100
+            elif offset<free+avail:
+                pct=partial if offset==free+avail-1 else 100
+                status='Available to select' if c.get('roleLevel')==100 and (not selected or obj(selected[-1]).get('level')==100) else 'Unselected XP progress'
             else:status='Locked';pct=None
             out.append(skill(None,primary,'Primary',i,offset<free if free is not None else None,pct,status))
         if maximum is None:out.append(skill(None,primary,'Primary',len(selected),status='Further slots unknown'))
@@ -77,7 +85,7 @@ class CrewData:
             state='Assigned' if mounted else 'Barracks' if c.get('isInTank') is False and c.get('isDismissed') is False and not positive(inv) else 'Assignment unverified'
             perks=perk_slots(c);trained=sum(p['status']=='Trained' for p in perks) if isinstance(c.get('skills'),list) else None
             spec=next((x.get('name') for x in tanks.values() if positive(native) and x['tank_id']==native),None)
-            members[cid]=dict(id=cid,name=c.get('fullUserName') or 'Crew '+str(cid),nation=NATIONS[n] if type(n) is int and 0<=n<len(NATIONS) else 'Unknown',role=role(c.get('role')),roles=[role(x) for x in seq(c.get('combinedRoles'))],vehicle_id=inv if mounted else None,vehicle=v.get('name') if mounted else None,specialisation=spec or ('Vehicle ID '+str(native) if positive(native) else None),assignment=state,qualification=level(c.get('roleLevel')),efficiency=c.get('currentVehicleSkillsEfficiency'),xp=c.get('free_crew_xp'),next_xp=c.get('next_skill_xp_cost'),trained=trained,perks=perks,raw=c)
+            members[cid]=dict(id=cid,name=c.get('fullUserName') or 'Crew '+str(cid),nation=NATIONS[n] if type(n) is int and 0<=n<len(NATIONS) else 'Unknown',role=role(c.get('role')),roles=[role(x) for x in seq(c.get('combinedRoles'))],vehicle_id=inv if mounted else None,vehicle=v.get('name') if mounted else None,specialisation=spec or ('Vehicle ID '+str(native) if positive(native) else None),assignment=state,qualification=level(c.get('roleLevel')),efficiency=efficiency(c.get('currentVehicleSkillsEfficiency')),xp=c.get('free_crew_xp'),next_xp=c.get('next_skill_xp_cost'),trained=trained,perks=perks,raw=c)
         for inv,v in cfg.items():
             if inventory_id is not None and inv!=inventory_id:continue
             raw=v.get('crew_slots')
@@ -97,11 +105,18 @@ class CrewData:
     def reference(self,key=None):
         # Lazy generation-scoped lookup; never load every detailed document
         # just because a user opens their roster.
+        if isinstance(key,(tuple,list)):
+            if len(key)>30:raise ValueError('Too many requested perks')
+            return {'names':{k:self.reference(k)['name'] for k in dict.fromkeys(key) if isinstance(k,str)}}
         if key is not None and (not isinstance(key,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',key)):raise ValueError('Invalid perk identity')
         with self.catalogue.lock,self.lock:
             generation=(self.catalogue.sha,repr(self.reconciler.status()))
             if generation!=self.generation:self.cache.clear();self.generation=generation
-            if key in self.cache:return self.cache[key]
+            if key in self.cache:
+                result=self.cache[key]
+                if key is None:return result
+                # Return cached document after releasing reference lock below.
+                return dict(result,image=self.garage.local_image(['gui/maps/icons/tankmen/skills/big/'+key+'.png'],'crew-images',key))
             if key is None:
                 rows=self.reconciler.lookup('native_catalogue',['crew_perks'],1000) or []
                 keys=sorted({x['identity'] for x in rows if isinstance(x.get('identity'),str) and x['identity'] not in ROLES and x['identity']!='any'})
@@ -114,5 +129,7 @@ class CrewData:
             if len(self.cache)>128:self.cache.clear()
             self.cache[key]=result
         if key is not None:
-            result['image']=self.garage.local_image(['gui/maps/icons/tankmen/skills/big/'+key+'.png'],'crew-images',key)
+            # Cache document data, not game paths across asset updates. The image
+            # reader owns its build-keyed local cache.
+            return dict(result,image=self.garage.local_image(['gui/maps/icons/tankmen/skills/big/'+key+'.png'],'crew-images',key))
         return result
