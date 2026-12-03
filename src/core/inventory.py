@@ -220,8 +220,15 @@ class InventoryData:
         result['image']=self.garage.local_image([image_resource],'inventory-images',str(mid)+'\0'+image_resource) if isinstance(image_resource,str) and re.fullmatch(r'gui/maps/icons/(?:artefact|shell|optionalDevice|equipment|battleBooster)/[A-Za-z0-9_/-]+\.png',image_resource) else None
         return result
 
-    def fit(self,tank,category):
-        if not positive(tank) or category not in ('OPTIONALDEVICE','EQUIPMENT'):raise ValueError('Invalid fitting request')
+    def fit(self,tank,category,gun=None,turret=None):
+        if not positive(tank) or category not in ('OPTIONALDEVICE','EQUIPMENT','SHELL'):raise ValueError('Invalid fitting request')
+        if category=='SHELL':
+            if not positive(gun) or not positive(turret):return {'quality':'unavailable','items':{}}
+            with self.catalogue.lock:
+                ctx,q=self.garage.native('vehicle_context',tank)
+                if ctx.get('vehicle_id')!=tank:return {'quality':'unavailable','items':{}}
+                g=context_module(ctx,'gun',gun,turret)
+                return dict(quality=q,items={x['shell_id']:[dict(slot=i,allowed=True)] for i,x in enumerate(seq(g.get('shots'))) if isinstance(x,dict) and positive(x.get('shell_id'))})
         # Existing compact fit profiles are historical native stock-vehicle
         # observations. Never describe them as verified current configuration.
         with self.catalogue.lock:

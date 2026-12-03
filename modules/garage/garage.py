@@ -92,18 +92,24 @@ class GaragePage(QWidget):
         self.crew_view=ctx.optional_view('crew_vehicle_view')
         if isinstance(self.crew_view,QWidget):self.tabs.addTab(self.crew_view,'Crew')
         else:self.crew_view=None
+        self.inventory_views=[]
+        for service,title in (('inventory_equipment_view','Equipment'),('inventory_ammunition_view','Ammunition'),('inventory_consumables_view','Consumables')):
+            view=ctx.optional_view(service)
+            if isinstance(view,QWidget):self.inventory_views.append(view);self.tabs.addTab(view,title)
         r.addWidget(self.tabs,1);split.addWidget(right);split.setStretchFactor(1,1);split.setSizes([210,740]);outer.addWidget(split,1)
         self.vehicles.currentItemChanged.connect(ctx.guard(self.manual_pick));self.search.textChanged.connect(ctx.guard(self.render_list))
         for c in (self.nation,self.tier,self.kind,self.status,self.sort_by,self.sort_order):c.currentIndexChanged.connect(ctx.guard(self.render_list))
         self.timer=QTimer(self);self.timer.setInterval(75);self.timer.timeout.connect(ctx.guard(self.tick));self.timer.start()
     def sync_crew(self):
         if self.crew_view is not None:self.crew_view.set_vehicle(self.account,self.inspected)
+        for view in self.inventory_views:view.set_vehicle(self.account,self.inspected)
     def clear_detail(self):
         self.detail=None;self.detail_token=None;self.title.setText('Select a vehicle');self.description.clear();self.resources.clear();self.detail_note.clear();self.image.clear();self.image.setText('Vehicle image unavailable');fill(self.stats,[]);fill(self.modules,[])
     def context_changed(self,account=None):
         # In-flight results from an old account cannot repaint the page.
         self.epoch+=1;self.next_snapshot=0;self.detail_cache.clear();self.cancel_obsolete(all_jobs=True)
         if self.crew_view is not None:self.crew_view.set_vehicle(None,None)
+        for view in self.inventory_views:view.set_vehicle(None,None)
         if account is not None and tuple(account)!=self.account:
             self.snapshot=None;self.account=None;self.offline_account=None;self.inspected=None;self.list_token=None
             self.vehicles.clear();self.account_box.hide();self.account_token=None;self.clear_detail();self.note.setText('Refreshing account data…')
@@ -283,7 +289,7 @@ class GaragePage(QWidget):
         self.resources.setText(' · '.join(flags+[f"Combat XP: {text(v['combat_xp'])}",f"Purchase: {text(c.get('purchase_price'))}",f"Resale: {text(c.get('resale_price'))}",f"Personal discount price: {text(c.get('personal_discount_price'))}"]))
         p=v.get('performance') or {};sample=p.get('sampled_at');age=time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(sample)) if isinstance(sample,(int,float)) else 'not sampled'
         self.detail_note.setText(f"Reference: {d['reference_quality'].replace('_',' ')} · Setup: {v['configuration_quality']} · Configured performance: {v['performance_quality']} ({age})")
-        if not p:self.detail_note.setText(self.detail_note.text()+' · Awaiting a matching configured sample from Connector 0.1.9.')
+        if not p:self.detail_note.setText(self.detail_note.text()+' · Awaiting a matching configured sample from the Connector.')
         image_started=time.monotonic()
         pm=QPixmap(d['image']) if d.get('image') else QPixmap();self.image.clear()
         if pm.isNull():self.image.setText('Vehicle image unavailable')

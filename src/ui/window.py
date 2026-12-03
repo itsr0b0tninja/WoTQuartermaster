@@ -220,6 +220,7 @@ class Window(QMainWindow,UpdatePage):
                 layout.addWidget(widget); self.module_widgets[name]=widget
                 if name=='Garage':self.log.normal('Garage','GARAGE_PAGE_READY','Garage page created')
                 if name=='Crew':self.log.normal('Crew','CREW_PAGE_READY','Crew Roster, Barracks and Perk Reference page created')
+                if name=='Depot':self.log.normal('Inventory','INVENTORY_PAGE_READY','Inventory and depot page created')
             except Exception as exc:
                 rt.fault(mid,exc); self.ensure_module_page(name)
     def app_settings(self,l):
