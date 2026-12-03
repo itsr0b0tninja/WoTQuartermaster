@@ -53,7 +53,7 @@ class Window(QMainWindow,UpdatePage):
                 elif name=='Modules': self.modules_page(pl)
                 elif name=='Updates': self.updates_page(pl)
                 elif name in self.runtime.pages: pass
-                elif name=='Garage':pl.addWidget(label('Garage module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
+                elif name in ('Garage','Crew'):pl.addWidget(label(name+' module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
         extensions=[name for name in self.runtime.pages if name not in self.pages]
         if extensions:
@@ -61,7 +61,7 @@ class Window(QMainWindow,UpdatePage):
             for name in extensions:
                 b=QPushButton(name); b.setCheckable(True); self.group.addButton(b); sl.addWidget(b); self.nav[name]=b; b.clicked.connect(lambda _,n=name:self.navigate(n))
                 page=QWidget(); pl=QVBoxLayout(page); pl.addWidget(label(name,'heading')); self.pages[name]=page; self.stack.addWidget(page)
-        sl.addStretch(); layout.addWidget(label('ALPHA · Local data only','muted')); self.navigate('Overview'); self.restore_window()
+        sl.addStretch(); layout.addWidget(label('ALPHA · Local data only','muted')); self.navigate('Overview'); self.restore_window();self.events.subscribe('crew_open_profile',self.open_crew_profile)
         self.latency=QTimer(self); self.latency.setTimerType(Qt.TimerType.PreciseTimer); self.latency.timeout.connect(health.tick); self.monitor_closed=False
         QTimer.singleShot(0,self,self.start_latency_monitor)
         self.timer=QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(2000)
@@ -74,6 +74,16 @@ class Window(QMainWindow,UpdatePage):
     def start_latency_monitor(self):
         if not self.monitor_closed:
             self.health.start_monitor(); self.latency.start(100)
+    def open_crew_profile(self,value):
+        if not self.runtime.active('crew') or 'Crew' not in self.runtime.pages:return
+        if not isinstance(value,(list,tuple)) or len(value)!=2:return
+        account,member=value
+        if not isinstance(account,(list,tuple)) or len(account)!=2 or type(member) is not int or member<=0:return
+        self.navigate('Crew')
+        widget=self.module_widgets.get('Crew')
+        if widget is not None:
+            try:self.runtime.invoke('crew',widget.open_profile,tuple(account),member)
+            except RuntimeError:pass
     def navigate(self,name):
         if name in self.runtime.pages:self.ensure_module_page(name)
         self.stack.setCurrentWidget(self.pages[name]); self.nav[name].setChecked(True); self.log.debug('UI','NAVIGATION',name)
@@ -208,7 +218,8 @@ class Window(QMainWindow,UpdatePage):
                 widget=rt.page(name)
                 if not isinstance(widget,QWidget):raise TypeError('Page factory must return QWidget')
                 layout.addWidget(widget); self.module_widgets[name]=widget
-                if name=='Garage':self.log.normal('Garage','GARAGE_PAGE_READY','Garage Overview and Modules page created')
+                if name=='Garage':self.log.normal('Garage','GARAGE_PAGE_READY','Garage page created')
+                if name=='Crew':self.log.normal('Crew','CREW_PAGE_READY','Crew Roster, Barracks and Perk Reference page created')
             except Exception as exc:
                 rt.fault(mid,exc); self.ensure_module_page(name)
     def app_settings(self,l):

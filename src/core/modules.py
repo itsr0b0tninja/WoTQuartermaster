@@ -233,16 +233,24 @@ class Context:
     def debug(self, code, message): self.log('Debug',code,message)
     def trace(self, code, message): self.log('Trace',code,message)
     def service(self, name, *args, **kwargs): return self.runtime.call(self.package.id,name,*args,**kwargs)
+    def optional_view(self,name):
+        # A disabled or failed provider cannot disable the Garage host.
+        self.runtime.require_main();self.runtime.require_active(self.package.id)
+        if self.package.id!='garage' or name!='crew_vehicle_view':raise ValueError('Unsupported optional view')
+        pair=self.runtime.services.get(name)
+        if not pair or pair[0]!='crew' or not self.runtime.active('crew'):return None
+        try:return self.runtime.invoke('crew',pair[1])
+        except ModuleUnavailable:return None
     def data_task(self,key,service,*args,**kwargs):
         """Approved read-only data services run on the shared worker queue."""
         self.runtime.require_main();self.runtime.require_active(self.package.id)
-        if service not in ('core_data_garage_snapshot','core_data_garage_detail'):raise ValueError('Unsupported worker data service')
+        if service not in ('core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference'):raise ValueError('Unsupported worker data service')
         import sqlite3
         def read(cancel):
             if cancel.is_set():return None
             try:return self.runtime.data.read_service(service,*args,**kwargs) if self.runtime.data is not None else {'error':'Data unavailable'}
             except (ValueError,OSError,RuntimeError,sqlite3.Error) as exc:
-                self.debug('GARAGE_READ_UNAVAILABLE','Requested garage data unavailable: '+type(exc).__name__)
+                self.debug('DATA_READ_UNAVAILABLE','Requested shared data unavailable: '+type(exc).__name__)
                 return {'error':'Data unavailable'}
         return self.runtime.submit(self.package.id,key,read,priority=35)
     def follow_vehicle(self,value=None):

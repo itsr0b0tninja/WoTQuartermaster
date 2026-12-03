@@ -76,6 +76,7 @@ def main(argv=None):
                         QTimer.singleShot(100,update_health);return
                     try:
                         if runtime.active('garage') and 'Garage' in runtime.pages:window.ensure_module_page('Garage')
+                        if runtime.active('crew') and 'Crew' in runtime.pages:window.ensure_module_page('Crew')
                         updater.confirm_health(root,args.update_health,window)
                     except Exception as e:log.error('Updater','HEALTH_FAILED','Update health failed',exception=e);app.exit(1);return
                     def committed():

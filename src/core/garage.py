@@ -193,6 +193,16 @@ class GarageData:
     def image(self,internal,resource=None):
         # Exact local native names only. No internet requests or game-file writes.
         if not isinstance(internal,str) or not re.fullmatch(r'[A-Za-z0-9_:-]{1,160}',internal):return None
+        stem=internal.replace(':','_').replace('-','_')
+        paths=[]
+        if isinstance(resource,str) and re.fullmatch(r'gui/maps/icons/vehicle/(?:unique/)?[A-Za-z0-9_-]+\.png',resource):paths.append(resource)
+        # Native getItemIconName preserves internal hyphens and changes
+        # the nation separator to a hyphen; resource identifiers sanitize both.
+        exact=internal.replace(':','-')
+        paths.extend(('gui/maps/icons/vehicle/unique/normal_'+exact+'.png','gui/maps/icons/vehicle/'+stem+'.png','gui/maps/icons/vehicle/'+exact+'.png'))
+        return self.local_image(paths,'vehicle-images',internal+'\0'+str(resource))
+    def local_image(self,paths,namespace,identity):
+        if namespace not in ('vehicle-images','crew-images') or not paths or any(not re.fullmatch(r'gui/maps/icons/(?:vehicle|tankmen)/[A-Za-z0-9_/-]+\.png',p) for p in paths):return None
         from .foundation import Settings,game_candidate
         path=Settings(self.root).values['game_path']
         game=game_candidate(path) if path else None
@@ -200,18 +210,11 @@ class GarageData:
         try:
             if (game/'version.xml').stat().st_size>262144:return None
             build=hashlib.sha256((game/'version.xml').read_bytes()).hexdigest()
-            stem=internal.replace(':','_').replace('-','_')
-            paths=[]
-            if isinstance(resource,str) and re.fullmatch(r'gui/maps/icons/vehicle/(?:unique/)?[A-Za-z0-9_-]+\.png',resource):paths.append(resource)
-            # Native getItemIconName preserves internal hyphens and changes
-            # the nation separator to a hyphen; resource identifiers sanitize both.
-            exact=internal.replace(':','-')
-            paths.extend(('gui/maps/icons/vehicle/unique/normal_'+exact+'.png','gui/maps/icons/vehicle/'+stem+'.png','gui/maps/icons/vehicle/'+exact+'.png'))
             base=self.root/'cache'
             if base.is_symlink() or base.resolve().parent!=self.root.resolve():return None
-            cache=base/'vehicle-images';cache.mkdir(parents=True,exist_ok=True)
+            cache=base/namespace;cache.mkdir(parents=True,exist_ok=True)
             if cache.is_symlink() or cache.resolve().parent!=base.resolve():return None
-            key=hashlib.sha256((str(game)+'\0'+build+'\0'+internal+'\0'+str(resource)).encode()).hexdigest()
+            key=hashlib.sha256((str(game)+'\0'+build+'\0'+identity).encode()).hexdigest()
             target=cache/(key+'.png')
             def valid(data):return len(data)>=24 and len(data)<=4*1024*1024 and data.startswith(b'\x89PNG\r\n\x1a\n') and data[12:16]==b'IHDR' and all(0<int.from_bytes(data[i:i+4],'big')<=4096 for i in (16,20))
             if target.is_file() and not target.is_symlink() and target.stat().st_size<=4*1024*1024 and valid(target.read_bytes()):return str(target)
