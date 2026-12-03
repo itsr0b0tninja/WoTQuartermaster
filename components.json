@@ -2,28 +2,28 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.3.1",
+      "version": "A-v0.3.2",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.3.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.1/WoTQuartermaster.exe",
-      "size": 52175876,
-      "sha256": "5e4c22bfb40bdf27aff8ecfa7fdf9d2327e6cddcd327199ab050ef469e74fa89",
-      "min_core": "A-v0.3.0",
-      "max_core": "A-v0.3.1",
+      "release": "A-v0.3.2",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.2/WoTQuartermaster.exe",
+      "size": 52191881,
+      "sha256": "d424feecc2066df3a559562e4c9de394249ac87ff6aa2ce176b55f6842c084d4",
+      "min_core": "A-v0.3.1",
+      "max_core": "A-v0.3.2",
       "player_schema": 1,
-      "notes": "Shared Crew services. Connector unchanged."
+      "notes": "Shared Inventory service; Connector 0.1.10."
     },
     "module:garage": {
-      "version": "0.1.2",
+      "version": "0.1.3",
       "asset": "garage.qmodule",
-      "release": "A-v0.3.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.1/garage.qmodule",
-      "size": 24475,
-      "sha256": "1494a26b6027ed661374294c394189f06438a02b26fbb428852de652b110afe0",
-      "min_core": "A-v0.3.1",
+      "release": "A-v0.3.2",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.2/garage.qmodule",
+      "size": 24975,
+      "sha256": "1474cb3f6827efe5cdd369735a4c753e69047cb5c69384765f95dbf2a5f5c9fe",
+      "min_core": "A-v0.3.2",
       "max_core": "A-v0.3.4",
       "player_schema": 1,
-      "notes": "Optional Crew tab, retaining UI improvements."
+      "notes": "Optional Inventory tabs; Crew unchanged."
     },
     "module:crew": {
       "version": "0.1.0",
@@ -36,6 +36,18 @@
       "max_core": "A-v0.3.4",
       "player_schema": 1,
       "notes": "Roster, barracks and perk reference; shared data."
+    },
+    "module:inventory": {
+      "version": "0.1.0",
+      "asset": "inventory.qmodule",
+      "release": "A-v0.3.2",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.2/inventory.qmodule",
+      "size": 22936,
+      "sha256": "e2d401dd18a325867aa026044f95763243a8b45567d3b5d839816e12372ac41d",
+      "min_core": "A-v0.3.2",
+      "max_core": "A-v0.3.4",
+      "player_schema": 1,
+      "notes": "Depot, equipment, ammunition, consumables; read-only."
     }
   }
 }
