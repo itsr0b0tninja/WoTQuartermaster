@@ -241,3 +241,14 @@ try:
     assert b.recovered==1
 finally:shutil.rmtree(root)
 print('CONNECTOR_NOTIFICATION_RECOVERY_OK')
+
+task={'category':'vehicle_context','identity':'129'}
+req=dict(schema=1,id='1'*32,revision=3,expires=180,tasks=[dict(key=m.canonical_digest(task),task=task)],installation='a'*32,region='eu',game_version='2.4.2.1',version_hash='f'*64,session='b'*32,account='a'*24,catalogue='c'*64)
+cfg=('/unused','eu','a'*32,'2.4.2.1')
+assert m.ref_request(json.dumps(req),cfg,'b'*32,'a'*24,3,'f'*64,10)==req
+assert m.ref_request(json.dumps(req),cfg,'b'*32,'b'*24,3,'f'*64,10) is None
+assert m.ref_request(json.dumps(req),cfg,'b'*32,'a'*24,2,'f'*64,10) is None
+try:m.ref_task({'category':'execute','identity':'129'});raise AssertionError('Unexpected task accepted')
+except ValueError:pass
+assert m.ref_research({'type':{'unlocksDescrs':{'value':[[10,129,130],[20,131,[129,130]],['bad']]}}})[1]['prerequisites']==[129,130]
+print('CONNECTOR_REFERENCE_PROTOCOL_OK')

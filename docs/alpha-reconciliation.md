@@ -1,0 +1,1 @@
+A-v0.2.4 uses saved changed definitions and the existing catalogue. Connector 0.1.6 reuses Master Collector read-only probes and isolated previews. Unavailable observations remain identified. core_data_current exposes reconciled records. No old collector migration. Update cleanup validates the retained rollback and prunes older completed transactions. Live verification required.
