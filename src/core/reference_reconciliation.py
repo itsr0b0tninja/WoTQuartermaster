@@ -14,9 +14,9 @@ from .reference_fields import classify,records,NATIONS,parsed,number,kids,typed,
 from . import reference_apply as active_data
 from .backups import unsafe
 from .foundation import atomic_text,game_candidate
-from .reference_maintenance import SECTION,rows,read_state,version_digest,Gate
+from .reference_maintenance import SECTION,INDEX,rows,read_state,version_digest,Gate
 
-SCHEMA=3
+SCHEMA=4
 ITEMS={'vehicles','chassis','turrets','guns','engines','radios','ammunition','equipment','consumables','boosters','crew_books','camouflage','styles'}
 TERMINAL={'observed','partial','unavailable','rejected'}
 def dump(x):return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False)
@@ -89,6 +89,8 @@ class Reconciler:
         CREATE TABLE IF NOT EXISTS entities(member TEXT NOT NULL,path TEXT NOT NULL,category TEXT,nation TEXT,name TEXT,owner TEXT,local_id INTEGER,role TEXT,fields TEXT NOT NULL,PRIMARY KEY(member,path,category));
         CREATE INDEX IF NOT EXISTS entity_name ON entities(category,nation,name);
         CREATE TABLE IF NOT EXISTS tasks(key TEXT PRIMARY KEY,request TEXT NOT NULL,status TEXT NOT NULL,result TEXT,attempts INTEGER NOT NULL DEFAULT 0,due REAL NOT NULL DEFAULT 0,error TEXT);
+        CREATE TABLE IF NOT EXISTS task_needs(task TEXT NOT NULL,member TEXT NOT NULL,field TEXT NOT NULL,PRIMARY KEY(task,member,field));
+        CREATE TABLE IF NOT EXISTS task_observations(task TEXT NOT NULL,fact_id INTEGER NOT NULL,row_category TEXT NOT NULL,category TEXT NOT NULL,identity TEXT NOT NULL,accessor TEXT NOT NULL,field TEXT NOT NULL,fact TEXT NOT NULL,PRIMARY KEY(task,fact_id,row_category,accessor));
         CREATE TABLE IF NOT EXISTS dependencies(member TEXT NOT NULL,task TEXT NOT NULL,PRIMARY KEY(member,task),FOREIGN KEY(task) REFERENCES tasks(key));
         CREATE TABLE IF NOT EXISTS field_changes(id INTEGER PRIMARY KEY,member TEXT NOT NULL,record_id INTEGER NOT NULL,field TEXT,path TEXT,old_value TEXT,new_value TEXT,status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS fact_updates(fact_id INTEGER PRIMARY KEY,category TEXT,identity TEXT,accessor TEXT,value TEXT);
@@ -103,21 +105,24 @@ class Reconciler:
         if meta.get('schema')!=str(SCHEMA) or meta.get('catalogue')!=self.catalogue.sha:return None
         if game is not None and (meta.get('game')!=str(game) or meta.get('version_hash')!=version_digest(game)):return None
         return meta
-    def add(self,db,member,task):
+    def add(self,db,member,task,field='native record'):
         shape_task(task)
         if task['category'] in ('configurations','fitting'):raise ValueError('Automatic configuration/fitting expansion disabled')
         k=task_key(task)
         db.execute("INSERT OR IGNORE INTO tasks(key,request,status) VALUES(?,?,'pending')",(k,dump(task)))
-        if member is not None:db.execute('INSERT OR IGNORE INTO dependencies VALUES(?,?)',(member,k))
+        if member is not None:
+            db.execute('INSERT OR IGNORE INTO dependencies VALUES(?,?)',(member,k))
+            db.execute('INSERT OR IGNORE INTO task_needs VALUES(?,?,?)',(k,member,field))
         return k
     def summarize(self,db):
         if not self.active(db):return {'status':'Not reconciled'}
         n=db.execute('SELECT count(*) FROM members').fetchone()[0]
         entities=db.execute('SELECT count(*) FROM entities').fetchone()[0]
         tasks=dict(db.execute('SELECT status,count(*) FROM tasks GROUP BY status'))
-        waiting=tasks.get('pending',0);review=tasks.get('partial',0)+tasks.get('unavailable',0)
-        unresolved=db.execute("SELECT count(*) FROM members m WHERE m.note!='' OR EXISTS(SELECT 1 FROM dependencies d JOIN tasks t ON t.key=d.task WHERE d.member=m.member AND t.status NOT IN ('observed','rejected'))").fetchone()[0]
-        return dict(status='Launch World of Tanks to finish updating' if waiting else 'Update incomplete — game information unavailable' if unresolved or review else 'Database up to date',files=n,entities=entities,changed_fields=db.execute('SELECT count(*) FROM field_changes').fetchone()[0],direct_updates=db.execute('SELECT count(*) FROM effective_rows').fetchone()[0],requests=sum(tasks.values()),waiting=waiting,review=review,pending_members=unresolved,observed=tasks.get('observed',0),rejected=tasks.get('rejected',0))
+        waiting=tasks.get('pending',0);review=tasks.get('partial',0)+tasks.get('unavailable',0)+tasks.get('rejected',0)
+        unresolved=db.execute("SELECT count(*) FROM members m WHERE m.note!='' OR EXISTS(SELECT 1 FROM dependencies d JOIN tasks t ON t.key=d.task WHERE d.member=m.member AND t.status!='observed')").fetchone()[0]
+        errors=[f"{json.loads(req)['category']}/{json.loads(req)['identity']}: {err or status}" for req,status,err in db.execute("SELECT request,status,error FROM tasks WHERE status IN ('partial','unavailable','rejected') ORDER BY key LIMIT 3")]
+        return dict(errors=errors,status='Launch World of Tanks to finish updating' if waiting else 'Update incomplete — game information unavailable' if unresolved or review else 'Database up to date',files=n,entities=entities,changed_fields=db.execute('SELECT count(*) FROM field_changes').fetchone()[0],direct_updates=db.execute('SELECT count(*) FROM effective_rows').fetchone()[0],requests=sum(tasks.values()),waiting=waiting,review=review,pending_members=unresolved,observed=tasks.get('observed',0),rejected=tasks.get('rejected',0))
     def status(self):
         # UI reads cached summary only; workers own disk operations.
         if self.last.get('catalogue')!=self.catalogue.sha:return {'status':'Not reconciled'}
@@ -139,14 +144,20 @@ class Reconciler:
             meta=self.active(db,game)
             if meta:
                 if retry:
-                    with db:db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE status IN ('partial','unavailable')")
+                    with db:db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE status IN ('partial','unavailable','rejected')")
                 return self.refresh_status(db)
             # Only changed source members are read/normalised. Old links are
             # streamed from the existing pack; no new game-file audit.
-            members={};sources={};record_members={};affected_records=set()
+            self.last={'status':'Applying changed game-file values','catalogue':sha}
+            self.log.normal('Catalogue','REFERENCE_APPLY_START','Comparing saved changed definitions with existing reference records')
+            members={}
+            old_meta=self.metadata(db)
+            reuse=old_meta.get('schema')=='3' and old_meta.get('catalogue')==sha and old_meta.get('game')==str(game) and old_meta.get('version_hash')==state['version_sha256']
             with db:
+                if reuse:
+                    db.execute("CREATE TEMP TABLE previous_replies AS SELECT key,request,status,result,error FROM tasks WHERE status IN ('observed','partial') AND result IS NOT NULL")
                 active_data.clear(db)
-                for table in ('exchange','dependencies','tasks','field_changes','fact_updates','entities','members','meta'):
+                for table in ('exchange','task_needs','task_observations','dependencies','tasks','field_changes','fact_updates','entities','members','meta'):
                     db.execute('DELETE FROM '+table)
                 for member,info,node in decoded_members(pack,gate):
                     gate.check();cat,nat=classify(member)
@@ -155,7 +166,7 @@ class Reconciler:
                     if node is not None:
                         for row in records(member,cat,nat,node):
                             gate.check()
-                            db.execute('INSERT INTO entities VALUES(?,?,?,?,?,?,?,?,?)',(member,*row[:-1],dump(row[-1])))
+                            db.execute('INSERT INTO entities VALUES(?,?,?,?,?,?,?,?,?)',(member,*row[:-1],'{}'))
                 changes=active_data.compare_files(db,pack,gate,members,decoded_members,source_dicts,definition_at,records,classify,parsed,typed,integer,kids)
                 changed=changes['changed'];known=changes['records']
                 from collections import defaultdict
@@ -180,11 +191,11 @@ class Reconciler:
                         if type(old) not in (int,float) or type(new) not in (int,float) or not accessor.startswith('item.descriptor.') or accessor.count('.')!=2:continue
                         cat,ident=symbols.get(fact['category']),symbols.get(fact['identity'])
                         if cat not in ITEMS or ident is None:continue
-                        active_data.update_fact(db,pack,fact,new)
+                        active_data.update_fact(db,pack,fact,new,self.historical_value)
                         patches.setdefault((cat,ident),{}).setdefault('descriptor',{})[accessor.split('.')[-1]]={'value':new,'status':'observed'}
                         applied.update(eq[fact['id']])
                 for (cat,ident),delta in patches.items():
-                    active_data.patch_document(db,pack,cat,ident,delta,'file_reconciled',self.baseline_document)
+                    active_data.patch_document(db,pack,cat,ident,delta,'file_reconciled',self.baseline_document,self.historical_value)
                 # A local price has a known currency interpretation. Update the
                 # actual price, then request a sell quote only if it is needed.
                 cosmetic={'userString','description','shortDescription','longDescription','icon','shortDescriptionSpecial','longDescriptionSpecial','name','id'}
@@ -202,7 +213,7 @@ class Reconciler:
                                     buy=baseline.get('base_buy')
                                     if isinstance(buy,dict) and {k:v for k,v in buy.items() if v}=={k:v for k,v in oldprice.items() if v}:
                                         money={k:None for k in buy};money.update(newprice)
-                                        active_data.patch_document(db,pack,cat,ident,{'base_buy':money},'file_reconciled',self.baseline_document)
+                                        active_data.patch_document(db,pack,cat,ident,{'base_buy':money},'file_reconciled',self.baseline_document,self.historical_value)
                                         prices.add(fid);applied.add(fid);patches.setdefault((cat,ident),{})['base_buy']=money
                                         # The game's sell price can have a distinct
                                         # rule. Keep that request to this item.
@@ -214,14 +225,14 @@ class Reconciler:
                             task={'category':cat,'identity':ident}
                             try:shape_task(task)
                             except ValueError:continue
-                            self.add(db,member,task);requested.add((cat,ident))
+                            self.add(db,member,task,field);requested.add((cat,ident))
                 # Update the existing price fact (not just the document).
                 buy_patches={k:v['base_buy'] for k,v in patches.items() if 'base_buy' in v}
                 if buy_patches:
                     for fact in source_dicts(pack,'native_fact_values',gate):
                         if symbols.get(fact['accessor'])!='item.buyPrices.itemPrice.defPrice':continue
                         k=(symbols.get(fact['category']),symbols.get(fact['identity']))
-                        if k in buy_patches:active_data.update_fact(db,pack,fact,buy_patches[k])
+                        if k in buy_patches:active_data.update_fact(db,pack,fact,buy_patches[k],self.historical_value)
                 # Existing module-to-vehicle links are reused for changed
                 # physical fields only. No new combinations or fitting scans.
                 physical={'weight','power','maxHealth','maxLoad','rotationSpeed','terrainResistance','reloadTime','aimingTime','circularVisionRadius','shotDispersionRadius','damage/armor','speedLimits','hull','armor','invisibility','unlocks'}
@@ -234,7 +245,7 @@ class Reconciler:
                 if modules:
                     for m in source_dicts(pack,'module_links',gate):
                         for member in modules.get((m['category'],m['module_id']),()):
-                            self.add(db,member,{'category':'vehicle_context','identity':str(m['vehicle_id'])});requested.add(('vehicle_context',str(m['vehicle_id'])))
+                            self.add(db,member,{'category':'vehicle_context','identity':str(m['vehicle_id'])},'affected stock parameters');requested.add(('vehicle_context',str(m['vehicle_id'])))
                 # A new definition becomes an active file record immediately;
                 # ask for its game identity only if absent in our database.
                 old_names={(v['category'],v.get('nation'),v['name'].lower()) for v in known.values() if v['id']>=0}
@@ -245,7 +256,7 @@ class Reconciler:
                     task={'category':'resolve','identity':record['name'],'target':target,'nation':record.get('nation')}
                     try:shape_task(task)
                     except ValueError:continue
-                    self.add(db,member,task)
+                    self.add(db,member,task,'new entity')
                 # A removed primary national-list entry is no longer available
                 # in the active catalogue. Do not delete a vehicle merely
                 # because a mode-specific override disappeared.
@@ -260,62 +271,235 @@ class Reconciler:
                 gate.check(force=True)
                 if self.catalogue.sha!=sha or version_digest(game)!=state['version_sha256']:raise ValueError('Reference source changed while reconciling')
                 db.executemany('INSERT INTO meta VALUES(?,?)',dict(schema=str(SCHEMA),catalogue=sha,game=str(game),version_hash=state['version_sha256'],patch=state['summary']['game_patch']).items())
+                # Reuse validated replies from this exact game build, not
+                # another audit of observations we already have.
+                if reuse:self.reuse_replies(db,gate,True)
+                self.map_observations(db,pack,gate,symbols)
+                if reuse:
+                    self.reuse_replies(db,gate,False)
+                    db.execute('DROP TABLE previous_replies')
+                gate.check(force=True)
+            active_data.compact(db,self.log,self.path)
             # Discard the obsolete request envelope after the new plan commits.
             req=self.catalogue.root.parent/'cache'/'connector'/'reference-request.json'
             if not unsafe(req) and req.is_file():req.unlink()
             out=self.refresh_status(db)
             self.log.normal('Catalogue','RECONCILIATION_PREPARED',f"Files={out['files']}; records={out['entities']}; targeted requests={out['requests']}")
             return out
+    def map_observations(self,db,pack,gate,symbols=None):
+        """Reuse the Collector's existing native-row -> fact -> accessor map.
+        No category/name guessing, new data capture, or configuration expansion.
+        """
+        if not {'native_row_headers','native_field_observations','native_fact_values','symbols'}<=set(pack.sections):return
+        from collections import defaultdict
+        routes=defaultdict(set)
+        for k,raw in db.execute("SELECT key,request FROM tasks WHERE status='pending'"):
+            t=json.loads(raw);cat=t['category'];identity=t['identity']
+            if cat=='resolve':continue
+            routes[(cat,identity)].add(k)
+            if cat=='vehicle_context':routes[('vehicles',identity)].add(k)
+        if not routes:return
+        if symbols is None:symbols={x['id']:x['value'] for x in source_dicts(pack,'symbols',gate)}
+        headers={}
+        for h in source_dicts(pack,'native_row_headers',gate):
+            ks=routes.get((h['category'],str(h['identity'])))
+            if ks:headers[h['id']]=(h['category'],ks)
+        if not headers:return
+        observations=defaultdict(list)
+        for ob in source_dicts(pack,'native_field_observations',gate):
+            h=headers.get(ob['native_row'])
+            if h is None:continue
+            accessor=symbols.get(ob['accessor']);category=symbols.get(ob['category'])
+            if accessor is None or category is None:raise ValueError('Native observation symbol missing')
+            for k in h[1]:observations[ob['fact_id']].append((k,h[0],category,accessor))
+        if not observations:return
+        count=0
+        for f in source_dicts(pack,'native_fact_values',gate):
+            obs=observations.get(f['id'])
+            if not obs:continue
+            identity=symbols[f['identity']];field=symbols[f['field']]
+            db.executemany('INSERT OR IGNORE INTO task_observations VALUES(?,?,?,?,?,?,?,?)',
+                [(k,f['id'],rowcat,cat,identity,accessor,field,dump(f)) for k,rowcat,cat,accessor in obs])
+            count+=len(obs)
+        self.log.debug('Catalogue','REFERENCE_MAPPING_READY',f'{count} existing native field links for affected requests')
+
+    def reuse_replies(self,db,gate,resolvers):
+        sql="SELECT p.key,p.request,p.status,p.result,p.error FROM previous_replies p JOIN tasks t ON t.key=p.key WHERE t.status='pending' AND (json_extract(p.request,'$.category')='resolve')=?"
+        # Use only same-build replies previously accepted and stored.
+        count=0
+        for k,raw,status,result,error in db.execute(sql,(int(resolvers),)):
+            gate.check()
+            task=json.loads(raw)
+            if task_key(task)!=k:continue
+            req={'tasks':[{'key':k,'task':task}]}
+            db.execute('SAVEPOINT reuse_reply')
+            try:
+                self.apply_response(db,req,{'request':req,'results':[dict(key=k,status=status,data=json.loads(result),error=error)]},time.time())
+            except (ValueError,TypeError,KeyError,sqlite3.Error) as exc:
+                db.execute('ROLLBACK TO reuse_reply')
+                self.log.error('Catalogue','REFERENCE_REUSE_FAILED',f"{task['category']}/{task['identity']}: saved observation could not be reused",exception=exc)
+            else:count+=1
+            finally:db.execute('RELEASE reuse_reply')
+        if count:self.log.normal('Catalogue','REFERENCE_REUSED',f'Reused {count} saved same-build game observations')
+
+    def observation_rows(self,db,k):
+        return db.execute('SELECT fact_id,row_category,category,identity,accessor,field,fact FROM task_observations WHERE task=?',(k,)).fetchall()
+
+    def documents(self,task,data):
+        if task['category']=='vehicle_context':return {'vehicles':data['catalogue'],'vehicle_context':data['context']}
+        return {task['category']:data}
+
+    def apply_facts(self,db,task,data,mappings):
+        pack=self.catalogue.pack
+        docs=self.documents(task,data);base={cat:self.baseline_document(cat,task['identity']) for cat in docs}
+        candidates={};conflicts=set()
+        for fid,rowcat,cat,ident,accessor,field,raw in mappings:
+            v=active_data.native_accessor(docs.get(rowcat),accessor,cat,ident)
+            if v is active_data.MISSING:continue
+            old=active_data.native_accessor(base.get(rowcat),accessor,cat,ident)
+            if old is not active_data.MISSING and active_data.same(old,v) and db.execute("SELECT 1 FROM effective_rows WHERE section='native_fact_values' AND row_key=?",(dump(fid),)).fetchone() is None:continue
+            if fid in candidates and not active_data.same(candidates[fid][1],v):conflicts.add(fid)
+            else:candidates[fid]=(json.loads(raw),v,accessor)
+        count=0;errors=[]
+        for fid,(fact,v,accessor) in candidates.items():
+            if fid in conflicts:
+                errors.append('Conflicting observed values for '+accessor);continue
+            if active_data.update_fact(db,pack,fact,v,self.historical_value):count+=1
+        return count,errors
+
+    def required_missing(self,task,data,fields,mappings):
+        cat=task['category'];docs=self.documents(task,data)
+        if cat=='resolve':return []
+        missing=[]
+        fields=set(fields)
+        def seen(doc,accessor,category=cat,identity=task['identity']):
+            return active_data.native_accessor(doc,accessor,category,identity) is not active_data.MISSING
+        if cat=='vehicle_context':
+            ctx=docs['vehicle_context']
+            # The old Connector's partial flag includes unrelated fitting and
+            # configuration lists. Only the information needed here matters.
+            if not isinstance(ctx.get('stock_parameters'),dict) or not ctx['stock_parameters']:missing.append('stock.parameter_provider: no calculated parameters')
+            if not isinstance(ctx.get('stock_modules'),dict) or not ctx['stock_modules']:missing.append('stock.descriptor.modules: no stock module identities')
+            if fields & {'unlocks','new entity'}:
+                edges=data.get('research_edges')
+                if not isinstance(edges,list):missing.append('research edges unavailable')
+                elif any(isinstance(e,dict) and e.get('status') not in (None,'observed_tuple') for e in edges):
+                    missing.append('research edges contain unresolved targets/costs')
+            return missing
+        doc=docs[cat]
+        for field in sorted(fields):
+            if field in ('price','base_price'):
+                if not isinstance(doc.get('base_buy'),dict):missing.append('item.buyPrices.itemPrice.defPrice unavailable')
+                baseline=self.baseline_document(cat,task['identity'])
+                if isinstance(baseline,dict) and baseline.get('base_sell') is not None and not isinstance(doc.get('base_sell'),dict):missing.append('item.sellPrices.itemPrice.defPrice unavailable')
+                continue
+            if field in ('new entity','native record'):
+                if cat in ('maps','crew_perks'):
+                    if not doc.get('definition'):missing.append('native definition unavailable')
+                elif cat!='vehicles' and not doc.get('descriptor'):missing.append('item.descriptor unavailable')
+                continue
+            relevant=[(rc,c,ident,accessor) for _,rc,c,ident,accessor,f,_ in mappings if f==field]
+            if relevant:
+                if not any(seen(docs.get(rc),accessor,c,ident) for rc,c,ident,accessor in relevant):missing.append(field+': '+', '.join(sorted({v[3] for v in relevant}))+' unavailable')
+            else:
+                access={'level':'item.level','damage/armor':'item.descriptor.damage'}.get(field,'item.descriptor.'+field)
+                if cat=='maps':access='ArenaType.g_cache[key].'+field
+                elif cat=='crew_perks':access='tankmen.getSkillsConfig().getSkill(name).'+field
+                if not seen(doc,access) and not seen(doc,'item.'+field):missing.append(field+': no observed value at '+access)
+        return missing
+
+    def response_errors(self,data):
+        out=[]
+        if not isinstance(data,dict):return out
+        for section,doc in [('record',data),('catalogue',data.get('catalogue')),('context',data.get('context'))]:
+            if not isinstance(doc,dict):continue
+            errors=doc.get('field_errors')
+            if not isinstance(errors,dict):continue
+            for path,detail in sorted(errors.items()):
+                if isinstance(detail,dict):
+                    out.append(section+'/'+str(path)+': '+str(detail.get('exception') or detail.get('status') or 'unavailable')+(' — '+str(detail['message']) if detail.get('message') else ''))
+                else:out.append(section+'/'+str(path)+': '+str(detail))
+        return out
+
     def apply_response(self,db,request,response,now):
         if not isinstance(response,dict) or set(response)!={'request','results'} or response['request']!=request:raise ValueError('Wrong reference response')
         results=response['results'];tasks=request['tasks']
         if not isinstance(results,list) or len(results)!=len(tasks):raise ValueError('Incomplete reference response')
+        # Verify every envelope and native identity before accepting any data.
         for item,result in zip(tasks,results):
             if not isinstance(result,dict) or set(result)!={'key','status','data','error'} or result['key']!=item['key'] or result['status'] not in TERMINAL:raise ValueError('Invalid reference result')
-            task=item['task'];status=result['status'];data=result['data'];error=result['error']
-            if error is not None and (not isinstance(error,str) or len(error)>160):raise ValueError('Invalid reference error')
-            if status in ('observed','partial') and not isinstance(data,dict):raise ValueError('Invalid reference observation')
-            if status in ('unavailable','rejected') and data is not None and not isinstance(data,dict):raise ValueError('Invalid unavailable result')
-            # Validate identity before storing or generating further requests.
-            if isinstance(data,dict) and status in ('observed','partial'):
-                if task['category']=='vehicle_context':
-                    if data.get('vehicle_id')!=int(task['identity']) or not isinstance(data.get('catalogue'),dict) or not isinstance(data.get('context'),dict) or not isinstance(data.get('configurations'),list):raise ValueError('Wrong vehicle response')
-                    deps=db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall()
-                    if (data['catalogue'].get('identity') or {}).get('intCD',{}).get('value')!=int(task['identity']) or data['context'].get('vehicle_id')!=int(task['identity']):raise ValueError('Wrong native vehicle identity')
-                    # The pre-filled database already holds configurations and fitting.
-                elif task['category']=='resolve':
+            task=item['task'];status=result['status'];data=result['data'];error=result['error'];cat=task['category'];ident=task['identity']
+            if error is not None and (not isinstance(error,str) or len(error)>160):raise ValueError('Invalid reference error for '+cat+'/'+ident)
+            if status in ('observed','partial'):
+                if not isinstance(data,dict):raise ValueError('Invalid reference observation for '+cat+'/'+ident)
+                if cat=='vehicle_context':
+                    if data.get('vehicle_id')!=int(ident) or not isinstance(data.get('catalogue'),dict) or not isinstance(data.get('context'),dict):raise ValueError('Wrong vehicle response for '+ident)
+                    if (data['catalogue'].get('identity') or {}).get('intCD',{}).get('value')!=int(ident) or data['context'].get('vehicle_id')!=int(ident):raise ValueError('Wrong native vehicle identity for '+ident)
+                elif cat=='resolve':
                     ids=data.get('identities')
-                    if not isinstance(ids,list) or not ids or len(ids)!=len(set(ids)) or (task['target']!='maps' and len(ids)!=1):raise ValueError('Unresolved native identity')
-                    for ident in ids:
-                        child=task_for(task['target'],ident)
-                        if not child:raise ValueError('Invalid resolved identity')
-                        for (member,) in db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall():self.add(db,member,child)
-                elif task['category']=='configurations':
-                    if data.get('modules')!=task['modules']:raise ValueError('Wrong configuration response')
-                elif task['category']=='fitting':
-                    if data.get('vehicle_id')!=int(task['identity']) or data.get('item_id')!=task['item_id'] or data.get('category')!=task['item_category']:raise ValueError('Wrong fitting response')
-                elif task['category'] in ITEMS:
-                    if (data.get('identity') or {}).get('intCD',{}).get('value')!=int(task['identity']):raise ValueError('Wrong item response')
-                elif task['category']=='maps':
-                    if data.get('map_id')!=int(task['identity']):raise ValueError('Wrong map response')
-                elif task['category']=='crew_perks':
-                    if data.get('name')!=task['identity']:raise ValueError('Wrong perk response')
-            if isinstance(data,dict) and status in ('observed','partial'):
-                category=task['category'];identity=task['identity'];pack=self.catalogue.pack
-                if category=='vehicle_context':
-                    active_data.patch_document(db,pack,'vehicles',identity,data['catalogue'],'native_reconciled',self.baseline_document)
-                    active_data.patch_document(db,pack,'vehicle_context',identity,data['context'],'native_reconciled',self.baseline_document)
-                    if data.get('research_edges') is not None:
-                        active_data.patch_document(db,pack,'research',identity,{'edges':data['research_edges']},'native_reconciled',self.baseline_document)
-                elif category in ITEMS|{'maps','crew_perks'}:
-                    active_data.patch_document(db,pack,category,identity,data,'native_reconciled',self.baseline_document)
-            db.execute('UPDATE tasks SET status=?,result=?,error=? WHERE key=? AND status=?',(status,dump(data),error,item['key'],'pending'))
+                    if not isinstance(ids,list) or not ids or len(ids)!=len(set(ids)) or (task['target']!='maps' and len(ids)!=1) or any(task_for(task['target'],v) is None for v in ids):raise ValueError('Unresolved native identity: '+ident)
+                elif cat in ITEMS:
+                    if (data.get('identity') or {}).get('intCD',{}).get('value')!=int(ident):raise ValueError('Wrong item response for '+cat+'/'+ident)
+                elif cat=='maps':
+                    if data.get('map_id')!=int(ident):raise ValueError('Wrong map response for '+ident)
+                elif cat=='crew_perks':
+                    if data.get('name')!=ident:raise ValueError('Wrong perk response for '+ident)
+                else:raise ValueError('Unexpected maintenance request category '+cat)
+            elif data is not None and not isinstance(data,dict):raise ValueError('Invalid unavailable result for '+cat+'/'+ident)
+        for item,result in zip(tasks,results):
+            k=item['key'];task=item['task'];status=result['status'];data=result['data'];error=result['error']
+            cat=task['category'];ident=task['identity'];pack=self.catalogue.pack
+            reasons=db.execute('SELECT member,field FROM task_needs WHERE task=? ORDER BY member,field',(k,)).fetchall()
+            fields=sorted({f for _,f in reasons}) or ['native record']
+            missing=[];updates=0
+            if status in ('observed','partial'):
+                if cat=='resolve':
+                    for v in data['identities']:
+                        target='vehicle_context' if task['target']=='vehicles' else task['target']
+                        child=task_for(target,v)
+                        if child is None:raise ValueError('Invalid resolved identity')
+                        for member,_ in reasons:self.add(db,member,child,'new entity')
+                    status='observed'
+                else:
+                    mappings=self.observation_rows(db,k)
+                    missing=self.required_missing(task,data,fields,mappings)
+                    # A per-item savepoint protects the other valid replies
+                    # when one native document has an ambiguous/missing map.
+                    db.execute('SAVEPOINT apply_native')
+                    try:
+                        if cat=='vehicle_context':
+                            active_data.patch_document(db,pack,'vehicles',ident,data['catalogue'],'native_reconciled',self.baseline_document,self.historical_value)
+                            active_data.patch_document(db,pack,'vehicle_context',ident,data['context'],'native_reconciled',self.baseline_document,self.historical_value)
+                            if isinstance(data.get('research_edges'),list):
+                                active_data.patch_document(db,pack,'research',ident,{'edges':data['research_edges']},'native_reconciled',self.baseline_document,self.historical_value)
+                        else:
+                            active_data.patch_document(db,pack,cat,ident,data,'native_reconciled',self.baseline_document,self.historical_value)
+                        updates,conflicts=self.apply_facts(db,task,data,mappings);missing.extend(conflicts)
+                    except (ValueError,KeyError,TypeError,sqlite3.Error) as exc:
+                        db.execute('ROLLBACK TO apply_native')
+                        missing.append('Database mapping/application failed: '+str(exc))
+                        self.log.error('Catalogue','REFERENCE_MAPPING_FAILED',cat+'/'+ident,exception=exc)
+                    finally:db.execute('RELEASE apply_native')
+                    status='partial' if missing else 'observed'
+            else:missing.append(error or 'Connector returned '+status+' without the required information')
+            summary='; '.join(missing) if missing else None
+            # Only the resolved identity list is useful as a separate result.
+            # Native values have already been applied to the shared database.
+            stored=dump(data) if cat=='resolve' and status=='observed' else None
+            db.execute('UPDATE tasks SET status=?,result=?,error=? WHERE key=? AND status=?',(status,stored,summary,k,'pending'))
+            title=f'{cat}/{ident}; required: {", ".join(fields)}; sources: {", ".join(sorted({m for m,_ in reasons}))}'
+            if missing:
+                details=self.response_errors(data)
+                self.log.error('Catalogue','REFERENCE_REQUEST_INCOMPLETE',title+'; '+summary+('; native probe errors: '+'; '.join(details) if details else ''))
+            else:
+                self.log.debug('Catalogue','REFERENCE_REQUEST_APPLIED',title+f'; changed native facts: {updates}; required information received')
         db.execute('DELETE FROM exchange')
+
     def exchange(self,folder,game,metadata,snapshot,now,cancel):
         from .connector import read_bytes,obj,atomic_bytes
         if cancel.is_set() or not self.path.exists():return
         game=game_candidate(game)
-        if game is None or metadata['version']!='0.1.6':return
+        if game is None or metadata['version'] not in ('0.1.6','0.1.7'):return
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
             if not meta:return
@@ -330,7 +514,12 @@ class Reconciler:
                     if resp_path.exists():
                         reply=obj(read_bytes(resp_path,64*1024*1024))
                         if isinstance(reply,dict) and reply.get('request')==request:
-                            self.apply_response(db,request,reply,now);request=None;reply_accepted=True
+                            self.apply_response(db,request,reply,now)
+                            if any(x['task']['category']=='resolve' for x in request['tasks']):
+                                # A resolved identity may already exist in the
+                                # pre-filled catalogue. Reuse its exact map.
+                                self.map_observations(db,self.catalogue.pack,Gate(cancel,lambda:True,lambda:True))
+                            request=None;reply_accepted=True
                             self.log.debug('Catalogue','REFERENCE_RESPONSE_ACCEPTED','Targeted game information saved')
                     if request:
                         # A restart or interrupted file write must not strand a
@@ -340,6 +529,7 @@ class Reconciler:
                         return
                 elif request:
                     for item in request['tasks']:
+                        self.log.debug('Catalogue','REFERENCE_REQUEST_DEFERRED',f"{item['task']['category']}/{item['task']['identity']}: request expired or garage session changed")
                         # Session transitions/queue pauses are not failed native
                         # calls. Retain the task and back off without discarding it.
                         db.execute("UPDATE tasks SET due=?,error='Request expired or session changed' WHERE key=? AND status='pending'",(now+min(120,10*max(1,db.execute('SELECT attempts FROM tasks WHERE key=?',(item['key'],)).fetchone()[0])),item['key']))
@@ -350,7 +540,11 @@ class Reconciler:
                     db.execute('INSERT OR REPLACE INTO exchange VALUES(1,?)',(dump(request),))
                     db.executemany('UPDATE tasks SET attempts=attempts+1 WHERE key=?',[(k,) for k,_ in selected])
             out=self.refresh_status(db)
-            if reply_accepted:self.log.normal('Catalogue','RECONCILIATION_PROGRESS',f"Answered={out['observed']+out['rejected']}; waiting={out['waiting']}; review={out['review']}; affected files pending={out['pending_members']}")
+            if reply_accepted:
+                self.log.normal('Catalogue','RECONCILIATION_PROGRESS',f"Completed={out['observed']}; waiting={out['waiting']}; incomplete={out['review']}; files unresolved={out['pending_members']}")
+                if not out['waiting']:
+                    active_data.compact(db,self.log,self.path)
+                    self.log.normal('Catalogue','REFERENCE_UPDATE_FINISHED',out['status'])
             if request:
                 atomic_bytes(req_path,dump(request).encode('ascii'))
             elif req_path.exists():
@@ -419,15 +613,23 @@ class Reconciler:
                 if not self.active(db,Path(meta['game'])):return {'quality':'stale','records':[]}
             except (OSError,ValueError):return {'quality':'stale','records':[]}
             if category=='field_changes':
-                return {'quality':'file_observed','records':[dict(id=i,record_id=rid,field=f,path=p,old=json.loads(o),new=json.loads(n) if n is not None else None,status=s) for i,rid,f,p,o,n,s in db.execute('SELECT id,record_id,field,path,old_value,new_value,status FROM field_changes WHERE member=? ORDER BY id LIMIT ? OFFSET ?',(identity,limit,offset))]}
+                pack=self.catalogue.pack
+                return {'quality':'file_observed','records':[dict(id=i,record_id=rid,field=f,path=p,old=active_data.value(db,pack,json.loads(o),self.historical_value),new=active_data.value(db,pack,json.loads(n),self.historical_value) if n is not None else None,status=s) for i,rid,f,p,o,n,s in db.execute('SELECT id,record_id,field,path,old_value,new_value,status FROM field_changes WHERE member=? ORDER BY id LIMIT ? OFFSET ?',(identity,limit,offset))]}
             if category=='file':
                 m=db.execute('SELECT sha,change_type,category,nation,note FROM members WHERE member=?',(identity,)).fetchone()
                 if m is None:return {'quality':'historical_or_unknown','records':[]}
-                fields=[dict(path=p,category=c,nation=n,name=name,owner=o,local_id=i,role=r,fields=json.loads(v)) for p,c,n,name,o,i,r,v in db.execute('SELECT path,category,nation,name,owner,local_id,role,fields FROM entities WHERE member=? ORDER BY path,category LIMIT ? OFFSET ?',(identity,limit,offset))]
+                # The saved compressed XML is already in the existing
+                # QMPACK. Decode it on demand rather than storing it again.
+                parts=self.catalogue.pack.lookup(INDEX,[identity],1000)
+                fields=[]
+                if parts and m[1]!='removed':
+                    node=json.loads(''.join(p['definition_json_part'] for p in parts))
+                    fields=[dict(path=p,category=c,nation=n,name=name,owner=o,local_id=i,role=role,fields=v) for p,c,n,name,o,i,role,v in records(identity,m[2],m[3],node)]
+                    fields=sorted(fields,key=lambda v:(v['path'],v['category']))[offset:offset+limit]
                 return dict(quality='file_observed',sha256=m[0],change=m[1],category=m[2],nation=m[3],note=m[4],records=fields)
-            doc=db.execute('SELECT data,quality FROM effective_documents WHERE category=? AND identity=?',(category,identity)).fetchone()
+            doc=active_data.read_document(db,self.catalogue.pack,category,identity,self.baseline_document,self.historical_value)
             if doc:
-                data=json.loads(doc[0])
+                data=doc[0]
                 if category=='research':data=data.get('edges')
                 return {'quality':doc[1],'records':[dict(quality=doc[1],data=data,category=category,identity=identity)]}
             requested='vehicle_context' if category=='research' else category
