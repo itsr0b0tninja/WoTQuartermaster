@@ -14,16 +14,16 @@
       "notes": "Garage foundation; Connector 0.1.9 for current configured stats."
     },
     "module:garage": {
-      "version": "0.1.0",
+      "version": "0.1.1",
       "asset": "garage.qmodule",
-      "release": "A-v0.3.0",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.0/garage.qmodule",
-      "size": 15963,
-      "sha256": "82aa8fccbd1623b14721ed0fe5c5dc5bb0af83cb5a5434f0d1584e12aec649ff",
+      "release": "module-garage-0.1.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/module-garage-0.1.1/garage.qmodule",
+      "size": 24029,
+      "sha256": "29f2bfc8acfac1398b4674ed239b63464c8021b8d2a12161cef26eb1785b8313",
       "min_core": "A-v0.3.0",
       "max_core": "A-v0.3.4",
       "player_schema": 1,
-      "notes": "Overview, Modules, ownership, local images and stock/current comparison."
+      "notes": "Dark tables, sorting and faster vehicle switching."
     }
   }
 }
