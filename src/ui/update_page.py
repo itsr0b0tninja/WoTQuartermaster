@@ -102,7 +102,7 @@ class UpdatePage:
             else:self.staging_cleanup_next=time.monotonic()+5
             self.update_job=None
         if self.staging_cleanup_pending and not self.update_health_pending and getattr(sys,'frozen',False) and self.backup_scanned and self.update_idle() and time.monotonic()>=self.staging_cleanup_next:
-            self.update_start('Cleaning old update files',lambda c:u.cleanup_staging(self.paths.root,c))
+            self.update_start('Cleaning old update files',lambda c:u.cleanup_staging(self.paths.root,c,self.log))
         if self.update_auto_enabled and getattr(sys,'frozen',False) and self.settings.flag('update_checks') and self.backup_scanned and self.update_idle() and time.monotonic()>=self.update_next and not u.active_token(self.paths.root):
             self.check_updates()
         for b in self.update_controls:b.setEnabled(self.update_idle())

@@ -453,7 +453,7 @@ def confirm_health(root,token,window):
     if any(window.runtime.status.get(n)!='Loaded' for n in p['expected_modules']):raise ValueError('Updated module failed startup')
     save_json(inside(tx,'healthy.json'),{'token':token,'version':VERSION})
 
-def cleanup_staging(root,cancel=None):
+def cleanup_staging(root,cancel=None,log=None):
     """Keep the latest verified rollback and all uncertain or unfinished work.
     Called by the desktop under its installation lock, with no other update task.
     The helper's update lock prevents racing recovery or a committing helper.
@@ -477,8 +477,14 @@ def cleanup_staging(root,cancel=None):
             if entry.name==token or not TOKEN.fullmatch(entry.name):continue
             try:
                 if unsafe(entry) or not entry.is_dir():continue
-                if phase(entry) not in ('committed','rolled-back','abandoned'):continue
-                plan_read(entry)
+                # Only the current rollback needs to satisfy today's plan
+                # schema. A completed older transaction cannot be restored
+                # through the current previous pointer and is expendable.
+                state=phase(entry)
+                if state not in ('committed','rolled-back','abandoned'):
+                    deferred+=1
+                    if log:log.debug('Updater','STAGING_RETAINED',f'Folder {entry.name[:8]}: unfinished or unknown phase')
+                    continue
                 size=0
                 for folder,dirs,names in os.walk(entry,followlinks=False):
                     for name in dirs+names:
@@ -486,10 +492,20 @@ def cleanup_staging(root,cancel=None):
                         p=Path(folder)/name
                         if unsafe(p) or not (p.is_dir() or p.is_file()):raise ValueError('Unsafe staging content')
                         if p.is_file():size+=p.stat().st_size
-                shutil.rmtree(entry)
+                def retry_readonly(fn,path,exc):
+                    # Windows can leave read-only files in old snapshots.
+                    # Never follow links or change permissions outside this tree.
+                    p=Path(path)
+                    if unsafe(p) or not p.resolve().is_relative_to(entry.resolve()):raise exc[1]
+                    import stat
+                    if not isinstance(exc[1],PermissionError):raise exc[1]
+                    p.chmod(p.stat().st_mode | stat.S_IWRITE)
+                    fn(path)
+                shutil.rmtree(entry,onerror=retry_readonly)
                 removed+=1;reclaimed+=size
-            except (OSError,ValueError,KeyError,TypeError):
+            except (OSError,ValueError,KeyError,TypeError) as exc:
                 cancelled(cancel);deferred+=1
+                if log:log.normal('Updater','STAGING_RETAINED',f'Folder {entry.name[:8]}: {type(exc).__name__}; {getattr(exc,"strerror",None) or str(exc)[:160]}' )
         return removed,reclaimed,deferred
     finally:guard.unlock()
 

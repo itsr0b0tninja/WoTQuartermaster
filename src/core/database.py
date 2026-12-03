@@ -184,7 +184,8 @@ class DataServices:
     def __init__(self,root,log):
         from .qmpack import Catalogue
         from .reference_maintenance import ReferenceMaintenance
-        self.log=log;self.player=PlayerDB(root);self.catalogue=Catalogue(root);self.reference=ReferenceMaintenance(self.catalogue,log)
+        from .reference_reconciliation import Reconciler
+        self.log=log;self.player=PlayerDB(root);self.catalogue=Catalogue(root);self.reference=ReferenceMaintenance(self.catalogue,log);self.reconciler=Reconciler(self.catalogue,log)
         self.player_summary=self.player.status()
         if self.player.error:log.error('Database','PLAYER_DB_FAILED','Player database unavailable; original preserved')
         else:log.normal('Database','PLAYER_DB_READY','Player database schema 1 available')
@@ -218,9 +219,19 @@ class DataServices:
         self.player_summary=self.player.status(verify=True)
         self.log.record('Normal' if self.player_summary['status']=='Verified' else 'Error','Database','PLAYER_DB_CHECK',self.player_summary['status'])
         return self.player_summary
+    def check_reference(self,game,cancel,current=lambda:True):
+        result=self.reference.check(game,cancel,current=current)
+        if 'game_patch' in result:
+            try:
+                result['reconciliation']=self.reconciler.prepare(game,cancel,current)
+            except Exception as exc:
+                self.log.error('Catalogue','RECONCILIATION_FAILED','Reconciliation deferred; saved definitions preserved',exception=exc)
+                result['reconciliation']={'status':'Reconciliation incomplete'}
+        return result
     def read_service(self,name,*args,**kw):
         # No arbitrary SQL or caller-selected account. Absent data stays absent.
-        if name=='core_data_status':return {'player':dict(self.player_summary),'catalogue':self.catalogue.status(),'reference_maintenance':dict(self.reference.last)}
+        if name=='core_data_status':return {'player':dict(self.player_summary),'catalogue':self.catalogue.status(),'reference_maintenance':dict(self.reference.last),'reconciliation':self.reconciler.status()}
+        if name=='core_data_current':return self.reconciler.read(*args,**kw)
         if name=='core_data_lookup':
             pack=self.catalogue.pack
             return None if pack is None else pack.lookup(*args,**kw)
