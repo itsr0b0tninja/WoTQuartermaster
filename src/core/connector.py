@@ -10,7 +10,8 @@ from .backups import unsafe
 from . import updater
 from .battle_inbox import BattleInbox
 
-VERSION='0.1.5'
+VERSION='0.1.6'
+SUPPORTED_VERSIONS={'0.1.5',VERSION}
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -112,8 +113,8 @@ def amount(v):return type(v) is int and v>=0
 def text(v,n=160):return isinstance(v,str) and 0<len(v)<=n and v.isprintable()
 
 class Connector:
-    def __init__(self,root,player,log):
-        self.root=Path(root);self.player=player;self.log=log
+    def __init__(self,root,player,log,reconciler=None):
+        self.root=Path(root);self.player=player;self.log=log;self.reconciler=reconciler
         self.folder=self.root/'cache'/'connector';self.meta=self.root/'components'/'connector.json'
         self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None;self.last_coverage=None
         self.battle_inbox=BattleInbox(self.root,self.player,self.log)
@@ -187,13 +188,13 @@ class Connector:
         if patch!=m['patch']:self.disconnect();return self.report('Game patch changed — reinstall Connector')
         path=Path(game)/'mods'/patch/MOD
         if unsafe(Path(game)/'mods') or unsafe(path.parent):raise ValueError('Unsafe mods folder')
-        if not path.exists() or m['version']!=VERSION or hashlib.sha256(read_bytes(path,1024*1024)).hexdigest()!=m['sha256']:
+        if not path.exists() or m['version'] not in SUPPORTED_VERSIONS or hashlib.sha256(read_bytes(path,1024*1024)).hexdigest()!=m['sha256']:
             self.disconnect();return self.report('Connector missing or different version — reinstall')
         p=self.folder/'connector.json'
         if unsafe(self.folder):raise ValueError('Unsafe cache')
         if not p.exists():self.disconnect();return self.report('Installed — waiting for game')
         raw=read_bytes(p);s=obj(raw);digest=hashlib.sha256(raw).hexdigest()
-        if not isinstance(s,dict) or type(s.get('schema')) is not int or s.get('schema')!=1 or s.get('connector_version')!=VERSION or s.get('installation')!=m['installation'] or s.get('region')!=m['region'] or s.get('game_version')!=patch:
+        if not isinstance(s,dict) or type(s.get('schema')) is not int or s.get('schema')!=1 or s.get('connector_version')!=m['version'] or s.get('installation')!=m['installation'] or s.get('region')!=m['region'] or s.get('game_version')!=patch:
             self.disconnect();return self.report('Waiting for current Connector session')
         heartbeat=s.get('heartbeat_at')
         if type(heartbeat) not in (int,float) or not math.isfinite(heartbeat) or not -5<=now-heartbeat<=25:
@@ -319,6 +320,9 @@ class Connector:
             self.last_coverage=health
         battle_summary=self.battle_inbox.collect(self.scope,m,data.get('battle_collection'),cancel,now)
         self.last=(*marker,s['revision']);self.last_digest=digest
+        if self.reconciler is not None and m['version']==VERSION:
+            try:self.reconciler.exchange(self.folder,game,m,s,now,cancel)
+            except Exception as exc:self.log.error('Catalogue','REFERENCE_EXCHANGE_DEFERRED','Targeted game request deferred; account collection retained',exception=exc)
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())
         state='Connected — partial data' if partial else ('Connected — synchronising' if 'sections' in data and 'pending' in coverage.values() else 'Connected — garage')
         return self.report(state,balances=balances,garage_count=None if rows is None else len(rows),selected=selected,account=key,region=m['region'],coverage=coverage,issues=safe_detail,optional_inventory=optional,battle_summary=battle_summary)

@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.5'
+VERSION = '0.1.6'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -892,9 +892,605 @@ class BattleCollector(object):
                     recovered=self.recovered,errors=self.errors,last_error=self.last_error,
                     recovery=dict(self.recovery))
 
+def optional_attrs(obj, names, p, prefix):
+    out = {}
+    for n in names.split():
+        if hasattr(obj,n):
+            out[n] = p.get(prefix+'.'+n,lambda n=n:getattr(obj,n))
+    return out
+
+
+# Extract the lazy parameter proxy one property at a time. The provider's
+# getParamsDict is independent of the user's technical-info UI setting.
+def parameter_map(obj,p,prefix):
+    from gui.shared.items_parameters import params_helper
+    import inspect
+    provider = params_helper._getParamsProvider(obj)
+    proxy = provider.getParamsDict()
+    result = {}
+    keys = list(proxy) if isinstance(proxy,dict) else [k for k,_ in inspect.getmembers(type(provider),lambda x:isinstance(x,property))]
+    for key in keys:
+        try:
+            value = proxy[key]
+        except KeyError:
+            continue # Conditional parameter not applicable to this item.
+        except Exception as exc:
+            p.errors[prefix+'.'+key] = type(exc).__name__
+            continue
+        value = p.get(prefix+'.'+key,lambda:value)
+        if value is not None:
+            result[key] = value
+    if not result:
+        raise Unavailable('No usable calculated parameters')
+    return result
+
+
+def artefact_kpis(obj,p):
+    return p.get('kpi',lambda:[optional_attrs(v,'name value type specValue vehicleTypes isDebuff isSituational',p,'kpi.%s'%i) for i,v in enumerate(obj.getKpi())])
+
+
+def extra_value(v, depth=0):
+    if depth > 15:
+        raise ValueError('enrichment nesting limit')
+    if isinstance(v, dict):
+        return {name_text(k):extra_value(x,depth+1) for k,x in v.items()}
+    if isinstance(v,(tuple,list,set,frozenset)):
+        return [extra_value(x,depth+1) for x in v]
+    if type(v).__name__ in ('Vector2','Vector3','Vector4'):
+        return [float(v[i]) for i in range(int(type(v).__name__[-1]))]
+    return plain(v)
+
+
+def extra_fields(obj, names, p, prefix):
+    out={}
+    for n in names.split():
+        out[n]=p.get(prefix+'.'+n,lambda n=n:extra_value(getattr(obj,n)))
+    return out
+
+
+def slot_rows(veh,p):
+    return [{'index':i,'slot':p.get('slot.%s'%i,lambda i=i:extra_fields(veh.optDevices.getSlot(i).item,'slotID categories',p,'slot.%s'%i)), 'dynamic':p.get('slot_dynamic.%s'%i,lambda i=i:veh.optDevices.getSlot(i).isDynamic)} for i in range(len(veh.optDevices.installed))]
+
+
+def fit_result(item,veh,slot=None):
+    result=item.mayInstall(veh,slot)
+    if not isinstance(result,(tuple,list)) or not result or not isinstance(result[0],bool):
+        raise Unavailable('Unexpected fitting result')
+    return {'allowed':result[0],'reason':name_text(result[1]) if len(result)>1 and result[1] is not None else None}
+
+
+def audit_raw(obj,names):
+    p=Probe()
+    return {'values':extra_fields(obj,names,p,'raw'),'errors':p.details}
+
+def audit_modules(d):
+    return dict(chassis=d.chassis.compactDescr,engine=d.engine.compactDescr,
+        radio=d.radio.compactDescr,fuelTank=d.fuelTank.compactDescr,
+        turrets=[[t.compactDescr,g.compactDescr] for t,g in d.turrets])
+
+def audit_allowed(result):
+    if not isinstance(result,(tuple,list)) or not result or not isinstance(result[0],bool):
+        raise Unavailable('Unknown fitting result')
+    return result[0]
+
+def audit_config(stock,wanted,baseline):
+    from items import vehicles
+    from gui.shared.gui_items.Vehicle import Vehicle
+    p=Probe(); row={'modules':wanted,'status':'unavailable','legality':'unverified','baseline_status':baseline}
+    try:
+        original=stock.descriptor.makeCompactDescr()
+        d=vehicles.VehicleDescr(compactDescr=original)
+        if d is stock.descriptor:raise Unavailable('Descriptor not isolated')
+        # These are local descriptor methods, not account action processors.
+        for n in ('chassis','engine','radio','fuelTank'):
+            target=wanted[n]
+            if getattr(d,n).compactDescr==target:continue
+            if not audit_allowed(d.mayInstallComponent(target)):
+                return dict(row,status='rejected',legality='native_rejected',component=n)
+            d.installComponent(target)
+        for i,(t,g) in enumerate(wanted['turrets']):
+            if [x.compactDescr for x in d.turrets[i]]==[t,g]:continue
+            if not audit_allowed(d.mayInstallTurret(t,g,i)):
+                return dict(row,status='rejected',legality='native_rejected',component='turret_gun')
+            d.installTurret(t,g,i)
+        if audit_modules(d)!=wanted or stock.descriptor.makeCompactDescr()!=original:
+            raise Unavailable('Descriptor identity changed unexpectedly')
+        row['physics']=audit_raw(d,'physics')
+        row['chassis']=audit_raw(d.chassis,'weight maxLoad maxWeight loadLimit terrainResistance terrainResistanceRotation rotationSpeed shotDispersionFactors')
+        row['hull']=audit_raw(d.hull,'weight armor')
+        row['turret']=audit_raw(d.turret,'armor circularVisionRadius rotationSpeed yawLimits')
+        row['gun']=audit_raw(d.gun,'shotDispersionFactors shotDispersionAngle aimingTime reloadTime clip burst autoReload yawLimits pitchLimits maxAmmo')
+        row['shots']=[]
+        for i,s in enumerate(d.gun.shots):
+            shot=extra_fields(s,'speed gravity maxDistance nominalMaxDistance piercingPower defaultPortion',p,'shot.%s'%i)
+            shot['shell_id']=p.get('shot.%s.id'%i,lambda:s.shell.compactDescr)
+            shot['shell']=audit_raw(s.shell,'kind caliber damage piercingPower')
+            row['shots'].append(shot)
+        row['standard_shell_status']='not_verified'
+        v=Vehicle(strCompactDescr=d.makeCompactDescr())
+        if v is stock or v.descriptor is stock.descriptor or v.intCD!=stock.intCD or audit_modules(v.descriptor)!=wanted:
+            raise Unavailable('Independent GUI vehicle identity mismatch')
+        if getattr(v,'isInInventory',False) or any(v.optDevices.installed):
+            raise Unavailable('Unexpected live inventory or equipment')
+        row['parameters']=parameter_map(v,p,'configuration')
+        row['crew_bonuses']=p.get('crew_bonuses',lambda:v.bonuses)
+        row['legality']='native_component_checks_passed_load_unverified'
+        row['status']='calculated'
+        if wanted==audit_modules(stock.descriptor):
+            expected=parameter_map(stock,p,'stock_baseline')
+            fields=('vehicleWeight','maxHealth','enginePower','circularVisionRadius','avgDamagePerMinute','shotDispersionAngle','invisibilityStillFactor')
+            compared=[k for k in fields if k in expected and k in row['parameters']]
+            diff=[k for k in compared if expected[k]!=row['parameters'][k]]
+            row['baseline_comparison']={'compared':compared,'different':diff}
+            row['baseline_status']='matched' if len(compared)==len(fields) and not diff else 'different_or_incomplete'
+    except Exception as exc:
+        row.update(status='unavailable',error=type(exc).__name__+': '+name_text(exc)[:200])
+    row['field_errors']=p.details
+    return row
+
+def canonical_digest(value):
+    import hashlib
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=True,separators=(',',':'),allow_nan=False).encode('ascii')).hexdigest()
+
+def supplemental_fields(obj,names,p,prefix):
+    # Only explicitly allowlisted read-only attributes; never call discovered methods.
+    return extra_fields(obj,names,p,prefix)
+
+def supplemental_preview(items,k):
+    from gui.shared.gui_items.Vehicle import Vehicle
+    stock=items.getStockVehicle(int(k));d=stock.descriptor
+    original=d.makeCompactDescr()
+    v=Vehicle(strCompactDescr=original)
+    if v is stock or v.descriptor is d or v.intCD!=int(k) or getattr(v,'isInInventory',False) or v.descriptor.makeCompactDescr()!=original or any(v.optDevices.installed):
+        raise Unavailable('Stock preview isolation could not be verified')
+    return stock,v,original
+
+def supplemental_perk(key):
+    # Preserve earlier enrichment; retry known presentation helpers and capture
+    # alternate primitive definition fields without asserting equivalent effects.
+    p=Probe();row={}
+    try:
+        from items import tankmen
+        from gui.shared.utils import skill_presenter_helper as sh
+        skill=tankmen.getSkillsConfig().getSkill(key)
+        row['definition']=supplemental_fields(skill,'name typeName userString description maxLevelDescription crewLevelIncrease camouflageBonus repairSpeed fireFightingEfficiency',p,'skill')
+        for name,fn in [('display_name',sh.getSkillUserName),('description',sh.getSkillUserDescription),('max_level_description',sh.getSkillMaxLvlDescription),('description_arguments',sh.getSkillDescrArgs)]:
+            row[name]=p.get(name,lambda fn=fn:extra_value(fn(key)))
+    except Exception as exc:p.errors['skill']=type(exc).__name__
+    return dict(row,status='partial' if p.errors else 'observed',field_errors=p.errors)
+
+def targeted_fields(obj,names,p,prefix):
+    out={}
+    for n in names.split():
+        label=prefix+'.'+n
+        value=p.get(label,lambda n=n:extra_value(getattr(obj,n)))
+        out[n]={'value':value,'status':'unavailable' if label in p.errors else 'observed'}
+    return out
+
+def targeted_gun(g,p,prefix):
+    out=targeted_fields(g,'compactDescr turretYawLimits pitchLimits autoreload autoreloadHasBoost clip burst reloadTime tags twinGun dualAccuracy',p,prefix)
+    out['yaw_units']='radians'
+    yaw=out['turretYawLimits']
+    out['full_rotation']=None if yaw['status']!='observed' else yaw['value'] is None
+    d=p.get(prefix+'.dualGun',lambda:targeted_fields(g.dualGun,'chargeTime reloadTimes',p,prefix+'.dualGun'))
+    out['dualGun']=d
+    return out
+
+def targeted_upgrade_preview(stock,wanted):
+    from items import vehicles
+    from gui.shared.gui_items.Vehicle import Vehicle
+    original=stock.descriptor.makeCompactDescr()
+    d=vehicles.VehicleDescr(compactDescr=original)
+    if d is stock.descriptor:raise Unavailable('Preview not isolated')
+    for n in ('chassis','engine','radio','fuelTank'):
+        target=wanted[n]
+        if getattr(d,n).compactDescr==target:continue
+        if not audit_allowed(d.mayInstallComponent(target)):raise Unavailable('Native component rejected')
+        d.installComponent(target)
+    for i,(t,g) in enumerate(wanted['turrets']):
+        if [x.compactDescr for x in d.turrets[i]]==[t,g]:continue
+        if not audit_allowed(d.mayInstallTurret(t,g,i)):raise Unavailable('Native turret rejected')
+        d.installTurret(t,g,i)
+    v=Vehicle(strCompactDescr=d.makeCompactDescr())
+    if v is stock or v.descriptor is stock.descriptor or v.intCD!=stock.intCD or getattr(v,'isInInventory',False) or any(v.optDevices.installed) or audit_modules(v.descriptor)!=wanted or stock.descriptor.makeCompactDescr()!=original:
+        raise Unavailable('Upgraded preview identity mismatch')
+    return v
+
+MODULE_FIELDS={
+ 'chassis':'compactDescr name level weight maxLoad maxWeight loadLimit maxLoadWeight maxHealth armor healthParams rotationSpeed rotationSpeedLimit terrainResistance terrainResistanceRotation shotDispersionFactors wheels wheelsHealth maxClimbAngle speedLimits',
+ 'engines':'compactDescr name level weight power maxHealth fireStartingChance fireChance healthParams',
+ 'radios':'compactDescr name level weight distance maxHealth healthParams',
+ 'fuelTanks':'compactDescr name weight maxHealth healthParams',
+ 'turrets':'compactDescr name level weight maxHealth armor circularVisionRadius rotationSpeed yawLimits turretYawLimits camouflage healthParams multiGun',
+ 'guns':'compactDescr name level weight maxHealth reloadTime aimingTime forcedReloadTime maxAmmo shotDispersionAngle shotDispersionFactors invisibilityFactorAtShot rotationSpeed pitchLimits turretYawLimits clip burst autoreload autoreloadHasBoost autoShoot twinGun dualGun dualAccuracy multiGun controllableReload tags healthParams',
+ 'ammunition':'compactDescr name level caliber kind damage mechanics normalizationAngle ricochetAngle explosionRadius stunRadius hasStun price tags'
+}
+RULE_FIELDS='name tags price level vehicleFilter incompatibleTags incompatibleGroups group categories script cooldown cooldownTime reuseTime duration activationDelay crewLevelIncrease removable isRemovable isBuiltIn isForSale isRegular isDeluxe isTrophy isModernized isUpgradable isUpgraded xp experience crewXP bookType effect effects bonus bonuses params kpi'
+TYPE_FIELDS='compactDescr name tags crewRoles level maxHealth speedLimits invisibility camouflage hullAimingParams siegeModeParams siegeMode hasSiegeMode hasHydraulicChassis fieldModification fieldModificationParams defaultAmmo defaultEquipment defaultCrew defaultShells defaultConsumables unlocksDescrs autoUnlockedComponents defaultUnlocks defaultUnlocksDescrs'
+PHYSICS_FIELDS='weight maxWeight maxLoad mass vehicleMass chassisMaxLoad chassisMaxWeight enginePower speedLimits rotationSpeed terrainResistance terrainResistanceRotation'
+SHOT_FIELDS='speed gravity maxDistance nominalMaxDistance piercingPower defaultPortion maxHeight'
+SOURCES={
+ 'catalogue':'gui.shared.utils.requesters.vehicle_items_getter.getItemsIterator(items.shop.getItemsData(), itemTypeID, onlyWithPrices=False); items.getItemByCD; items.getStockVehicle',
+ 'vehicles':'items.getStockVehicle(cd).descriptor.type; contextual chassis/engines/radios/fuelTanks/turrets[group].guns; isolated stock descriptor',
+ 'configuration':'items.vehicles.VehicleDescr(compactDescr=stock.descriptor.makeCompactDescr()); mayInstallComponent, mayInstallTurret, installComponent/installTurret on clone only; gui.shared.gui_items.Vehicle.Vehicle(strCompactDescr=clone.makeCompactDescr()); params_helper._getParamsProvider(...).getParamsDict()',
+ 'fitting':'item.mayInstall(isolated GUI vehicle, slot); pair sample installs first item on isolated descriptor only',
+ 'crew_perks':'items.tankmen.SKILL_NAMES; ROLES_BY_SKILLS; getSkillsConfig().getSkill(name); gui.shared.utils.skill_presenter_helper',
+ 'maps':'ArenaType.g_cache[key]; geometryName, gameplayID, minimap, boundingBox, teamBasePositions, teamSpawnPoints',
+ 'economy':'items.shop static rule attributes; item.buyPrices.itemPrice.defPrice; item.sellPrices.itemPrice.defPrice; account-dependent quotes explicitly separate',
+ 'effect':'item.getKpi(); descriptor rule attributes; native parameter provider on isolated preview before/after'
+}
+def project(obj,names,p,path):
+    # Explicit attribute probes only; no discovered calls or private object dumps.
+    result={}
+    for n in names.split():
+        key=path+'.'+n
+        v=p.get(key,lambda n=n:extra_value(getattr(obj,n)))
+        result[n]={'value':v,'status':'unavailable' if key in p.errors else 'observed'}
+    return result
+
+def value_object(obj,names,p,path):
+    if obj is None:return None
+    return project(obj,names,p,path)
+
+def native_module(obj,cat,p,path):
+    row=project(obj,MODULE_FIELDS[cat]+' unlocksDescrs',p,path)
+    if cat=='guns':
+        row['shots']=p.get(path+'.shots',lambda:shot_rows(obj,p,path))
+        row['special']=p.get(path+'.special',lambda:targeted_gun(obj,p,path+'.special'))
+    if cat=='chassis':
+        row['physics']=p.get(path+'.physics',lambda:project(obj.physics,PHYSICS_FIELDS,p,path+'.physics'))
+    return row
+
+def shot_rows(g,p,path):
+    out=[]
+    for i,s in enumerate(g.shots):
+        label=path+'.shots[%s]'%i
+        out.append({'index':i,'shot':project(s,SHOT_FIELDS,p,label),'shell_id':p.get(label+'.shell.compactDescr',lambda:s.shell.compactDescr),
+                    'shell':native_module(s.shell,'ammunition',p,label+'.shell')})
+    return out
+
+def native_vehicle(items,key):
+    p=Probe();stock,v,original=supplemental_preview(items,key);d=v.descriptor
+    row={'vehicle_id':int(key),'scope':'native_stock_and_contextual_types','type':project(d.type,TYPE_FIELDS,p,'stock.descriptor.type'),
+         'stock_modules':p.get('stock.descriptor.modules',lambda:audit_modules(d)),
+         'stock_parameters':p.get('stock.parameter_provider',lambda:parameter_map(stock,p,'stock.parameter_provider')),
+         'slots':p.get('preview.optDevices.slots',lambda:slot_rows(v,p)),
+         'stock_physics':p.get('preview.descriptor.physics',lambda:project(d.physics,PHYSICS_FIELDS,p,'preview.descriptor.physics')),
+         'descriptor':project(d,'isWheeledVehicle isDualgunVehicle siegeModeParams hullAimingParams maxHealth weight physics',p,'preview.descriptor'),
+         'hull':p.get('preview.descriptor.hull',lambda:project(d.hull,'weight armor maxHealth invisibility camouflage healthParams ammoBay engine fuelTank',p,'preview.descriptor.hull')),
+         'default_ammo':p.get('stock.gun.defaultAmmo',lambda:[{'shell_id':s.intCD,'count':s.count} for s in stock.gun.defaultAmmo]),
+         'built_in_equipment':p.get('stock.getBuiltInEquipmentIDs()',lambda:extra_value(stock.getBuiltInEquipmentIDs())),
+         'modules':{},'turret_groups':[]}
+    for cat in ('chassis','engines','radios','fuelTanks'):
+        def one(cat=cat):
+            return [native_module(m,cat,p,'stock.descriptor.type.%s[%s]'%(cat,i)) for i,m in enumerate(getattr(d.type,cat))]
+        row['modules'][cat]=p.get('stock.descriptor.type.'+cat,one)
+    def groups():
+        out=[]
+        for gi,group in enumerate(d.type.turrets):
+            ts=[]
+            for ti,t in enumerate(group):
+                path='stock.descriptor.type.turrets[%s][%s]'%(gi,ti)
+                ts.append({'turret':native_module(t,'turrets',p,path),
+                           'guns':[native_module(g,'guns',p,path+'.guns[%s]'%j) for j,g in enumerate(t.guns)],
+                           'secondary_guns':p.get(path+'.secondaryGuns',lambda:[native_module(g,'guns',p,path+'.secondaryGuns[%s]'%j) for j,g in enumerate(t.secondaryGuns)])})
+            out.append(ts)
+        return out
+    row['turret_groups']=p.get('stock.descriptor.type.turrets',groups)
+    if stock.descriptor.makeCompactDescr()!=original or d.makeCompactDescr()!=original:raise Unavailable('Unexpected descriptor change')
+    row['field_errors']=p.details;return row
+
+def native_item(items,cat,key):
+    p=Probe();item=items.getItemByCD(int(key))
+    if item is None:raise Unavailable('Item absent')
+    row={'identity':project(item,'intCD name userName level nationID itemTypeID itemTypeName type isPremium isCollectible isSecret shortDescription fullDescription',p,'item'),
+         'base_buy':p.get('item.buyPrices.itemPrice.defPrice',lambda:money_row(item.buyPrices.itemPrice.defPrice)),
+         'base_sell':p.get('item.sellPrices.itemPrice.defPrice',lambda:money_row(item.sellPrices.itemPrice.defPrice))}
+    if cat in MODULE_FIELDS:
+        row['descriptor']=p.get('item.descriptor',lambda:native_module(item.descriptor,cat,p,'item.descriptor'))
+    elif cat!='vehicles':
+        row['descriptor']=p.get('item.descriptor',lambda:project(item.descriptor,RULE_FIELDS,p,'item.descriptor'))
+        row['rules']=project(item,RULE_FIELDS,p,'item')
+        if cat in ('equipment','consumables','boosters'):
+            row['kpi']=artefact_kpis(item,p)
+            row['vehicle_level_range']=p.get('item.getVehicleLevelRange()',lambda:item.getVehicleLevelRange())
+    row['field_errors']=p.details
+    return row
+
+def native_perk(key):
+    from items import tankmen
+    p=Probe();cfg=tankmen.getSkillsConfig();skill=cfg.getSkill(key)
+    row={'name':key,'roles':p.get('tankmen.ROLES_BY_SKILLS.get(name)',lambda:tankmen.ROLES_BY_SKILLS.get(key)),
+         'definition':project(skill,'name typeName userString description role isGroupSkill maxLevelDescription crewLevelIncrease camouflageBonus repairSpeed fireFightingEfficiency maxLevel level isSituational',p,'tankmen.getSkillsConfig().getSkill(name)'),
+         'presentation':supplemental_perk(key)}
+    row['params']=p.get('skill.params',lambda:{name_text(k):project(v,'name value type operation situational isSituational',p,'skill.params.'+name_text(k)) for k,v in skill.params.items()})
+    row['kpi']=p.get('skill.kpi',lambda:[project(k,'name value type operation specValue isDebuff isSituational',p,'skill.kpi[%s]'%i) for i,k in enumerate(skill.kpi)])
+    row['field_errors']=p.details;return row
+
+def native_map(key):
+    import ArenaType
+    p=Probe();a=ArenaType.g_cache[key]
+    return {'definition':project(a,'geometryID geometryName gameplayID gameplayName name description explicitRequestOnly minPlayersInTeam maxPlayersInTeam boundingBox teamBasePositions teamSpawnPoints minimap gamePlayTypes battleType bonusType',p,'ArenaType.g_cache[key]'),'field_errors':p.details}
+
+def candidates(stock):
+    d=stock.descriptor
+    pools=[sorted(set(m.compactDescr for m in getattr(d.type,n))) for n in ('chassis','engines','radios','fuelTanks')]
+    groups=[sorted(set((t.compactDescr,g.compactDescr) for t in group for g in t.guns)) for group in d.type.turrets]
+    if not groups or any(not x for x in pools+groups):raise Unavailable('Incomplete module pools')
+    for c in product(*(pools+groups)):
+        yield dict(chassis=c[0],engine=c[1],radio=c[2],fuelTank=c[3],turrets=[list(x) for x in c[4:]])
+
+def native_configuration(stock,wanted):
+    row=audit_config(stock,wanted,'not_compared')
+    # Native component checks are NOT a proof of weight legality.
+    if row.get('status')=='calculated':
+        p=Probe()
+        try:
+            v=targeted_upgrade_preview(stock,wanted);d=v.descriptor
+            row['physics_fields']=p.get('preview.descriptor.physics',lambda:project(d.physics,PHYSICS_FIELDS,p,'preview.descriptor.physics'))
+            row['chassis_fields']=project(d.chassis,MODULE_FIELDS['chassis'],p,'preview.descriptor.chassis')
+            row['weight_status']='not_verified'
+            row['extra_field_errors']=p.details
+        except Exception as exc:row['extra_error']=type(exc).__name__
+    return row
+
+def fit_row(items,key,item_id,cat):
+    p=Probe();stock,v,original=supplemental_preview(items,key)
+    item=items.getItemByCD(int(item_id)); slots=len(v.optDevices.installed) if cat=='equipment' else len(v.consumables.installed)
+    out={'vehicle_id':int(key),'item_id':int(item_id),'category':cat,'scope':'isolated_stock_preview','slots':[]}
+    for slot in range(slots):
+        r=p.get('item.mayInstall(preview,%s)'%slot,lambda slot=slot:fit_result(item,v,slot))
+        out['slots'].append({'slot':slot,'result':r})
+    if stock.descriptor.makeCompactDescr()!=original:raise Unavailable('Unexpected stock change')
+    out['field_errors']=p.details;return out
+
+def effect_row(items,key,a,sa,b=None,sb=None):
+    p=Probe();stock,v,original=supplemental_preview(items,key)
+    row={'vehicle_id':int(key),'items':[[int(a),sa]],'scope':'isolated_preview_parameter_sample_not_general_stacking_formula'}
+    if b is not None:row['items'].append([int(b),sb])
+    row['before']=p.get('preview.parameter_provider.before',lambda:parameter_map(v,p,'preview.parameter_provider.before'))
+    for cd,slot in row['items']:
+        obj=items.getItemByCD(cd);r=fit_result(obj,v,slot)
+        if not r['allowed']:
+            row.update(status='native_rejected',reason=r);return row
+        # Same clone-only fitting approach as production targeted_pair_fit.
+        v.descriptor.installOptionalDevice(cd,slot)
+        v.optDevices.installed[slot]=obj
+        v.optDevices.layout[slot]=obj
+        if stock.descriptor.makeCompactDescr()!=original:raise Unavailable('Stock descriptor changed')
+    row['after']=p.get('preview.parameter_provider.after',lambda:parameter_map(v,p,'preview.parameter_provider.after'))
+    row['status']='observed_sample' if row['before'] is not None and row['after'] is not None else 'unavailable'
+    row['field_errors']=p.details;return row
+
+def global_rules(items):
+    p=Probe()
+    row={'shop':project(items.shop,'tankmanCost changeRoleCost dropSkillsCost freeXPToTManXPRate tankman vehicleCamouflagePrice vehicleSlotsPrice tankmenBerthsPrice demountKits recertificationForms mentoringLicenses',p,'items.shop'),
+         'sources':SOURCES}
+    # Static config roots only; no arbitrary cache, network or personal data.
+    for module,attrs in [('items.tankmen','SKILL_NAMES ROLES_BY_SKILLS SKILL_LEVELS MAX_SKILL_LEVEL'),('constants','VEHICLE_CLASSES VEHICLE_CLASS_TAGS MAX_VEHICLE_LEVEL ARENA_BONUS_TYPE ARENA_GUI_TYPE'),('items.vehicles','VEHICLE_LEVELS VEHICLE_TYPES VEHICLE_CLASS_TAGS')]:
+        try:
+            m=__import__(module,fromlist=['*']);row[module]=project(m,attrs,p,module)
+        except Exception as exc:p.errors[module]=type(exc).__name__
+    # Explicit candidate reads only, never call unknown methods.
+    row['field_errors']=p.details;return row
+
+
+
+# Targeted static reference requests. Reuses the tested Master Collector's
+# explicit field probes and independent descriptor previews. No private
+# captured data, arbitrary execution or account actions.
+from itertools import product
+REF_TYPES={'vehicles':'VEHICLE','chassis':'CHASSIS','turrets':'TURRET','guns':'GUN','engines':'ENGINE','radios':'RADIO','ammunition':'SHELL','equipment':'OPTIONALDEVICE','consumables':'EQUIPMENT','boosters':'BATTLE_BOOSTER','crew_books':'CREW_BOOKS','camouflage':'CAMOUFLAGE','styles':'STYLE'}
+REF_NATIONS=('ussr','germany','usa','china','france','uk','japan','czech','sweden','poland','italy')
+def ref_positive(v):return isinstance(v,integer_types) and not isinstance(v,bool) and 0<v<=0xffffffff
+def ref_id(v):return isinstance(v,(text_type,bytes)) and re.match(r'^[0-9]{1,10}\Z',v) and ref_positive(int(v))
+def ref_task(task):
+    if not isinstance(task,dict):raise ValueError('Invalid task')
+    cat=task.get('category');ident=task.get('identity')
+    if set(task)==set(('category','identity')):
+        if cat in set(REF_TYPES)|set(('vehicle_context','maps')) and ref_id(ident):return
+        if cat=='crew_perks' and isinstance(ident,(text_type,bytes)) and re.match(r'^[A-Za-z_][A-Za-z0-9_]{0,127}\Z',ident):return
+        if cat=='rules' and ident=='global':return
+    if set(task)==set(('category','identity','modules')) and cat=='configurations' and ref_id(ident):
+        m=task['modules']
+        if isinstance(m,dict) and set(m)==set(('chassis','engine','radio','fuelTank','turrets')) and all(ref_positive(m[k]) for k in ('chassis','engine','radio','fuelTank')) and isinstance(m['turrets'],list) and 0<len(m['turrets'])<=16 and all(isinstance(v,list) and len(v)==2 and all(ref_positive(i) for i in v) for v in m['turrets']):return
+    if set(task)==set(('category','identity','item_category','item_id')) and cat=='fitting' and ref_id(ident) and task['item_category'] in ('equipment','consumables') and ref_positive(task['item_id']):return
+    if set(task)==set(('category','identity','target','nation')) and cat=='resolve' and task['target'] in set(REF_TYPES)|set(('maps','crew_perks')) and isinstance(ident,(text_type,bytes)) and re.match(r'^[A-Za-z0-9_:.~-]{1,200}\Z',ident) and (task['nation'] is None or task['nation'] in REF_NATIONS):return
+    raise ValueError('Unsupported task')
+
+def ref_item(items,cat,cd):
+    from gui.shared.gui_items import GUI_ITEM_TYPE
+    item=items.getItemByCD(cd)
+    if item is None or item.intCD!=cd or item.itemTypeID!=getattr(GUI_ITEM_TYPE,REF_TYPES[cat]):raise Unavailable('Requested item identity absent')
+    return item
+
+def ref_ids(items,cat):
+    from gui.shared.gui_items import GUI_ITEM_TYPE
+    from gui.shared.utils.requesters import vehicle_items_getter
+    return sorted(set(int(cd) for cd in vehicle_items_getter.getItemsIterator(items.shop.getItemsData(),itemTypeID=getattr(GUI_ITEM_TYPE,REF_TYPES[cat]),onlyWithPrices=False) if ref_positive(cd)))
+
+def ref_resolve(items,task):
+    target=task['target'];name=task['identity'].lower();nation=task['nation'];hits=[]
+    if target=='maps':
+        import ArenaType
+        for key,a in ArenaType.g_cache.items():
+            if ref_positive(key) and name_text(getattr(a,'geometryName','')).lower()==name:hits.append(str(key))
+    elif target=='crew_perks':
+        from items import tankmen
+        hits=[name_text(k) for k in tankmen.SKILL_NAMES if name_text(k).lower()==name]
+    else:
+        for cd in ref_ids(items,target):
+            # Nation is verified from the item's own identity rather than
+            # guessing a compact descriptor for a new file.
+            item=ref_item(items,target,cd)
+            if nation is not None:
+                ni=getattr(item,'nationID',None)
+                if not isinstance(ni,integer_types) or ni<0 or ni>=len(REF_NATIONS) or REF_NATIONS[ni]!=nation:continue
+            candidates=[name_text(getattr(item,'name','')).lower().split(':')[-1]]
+            try:candidates.append(name_text(item.descriptor.name).lower().split(':')[-1])
+            except Exception:pass
+            if name.split(':')[-1] in candidates:hits.append(str(cd))
+    hits=sorted(set(hits))
+    if not hits or (target!='maps' and len(hits)!=1):raise Unavailable('Native identity not uniquely established')
+    return {'identities':hits}
+
+def ref_research(ctx):
+    raw=(ctx.get('type') or {}).get('unlocksDescrs',{}).get('value')
+    if not isinstance(raw,list):return None
+    out=[]
+    for ordinal,e in enumerate(raw):
+        if not isinstance(e,list) or len(e)<2:
+            out.append({'ordinal':ordinal,'status':'shape_unresolved','raw':e});continue
+        xp,target=e[:2];req=e[2:]
+        flat=req[0] if len(req)==1 and isinstance(req[0],list) else req
+        ok=isinstance(xp,integer_types) and not isinstance(xp,bool) and xp>=0 and ref_positive(target) and all(ref_positive(x) for x in flat)
+        out.append({'ordinal':ordinal,'xp':xp,'target':target,'prerequisites':flat,'raw':e,'status':'observed_tuple' if ok else 'shape_unresolved'})
+    return out
+
+def ref_collect(items,task):
+    ref_task(task);cat=task['category'];ident=task['identity']
+    if cat=='resolve':return 'observed',ref_resolve(items,task)
+    if cat=='rules':return 'partial',global_rules(items)
+    if cat=='crew_perks':
+        data=native_perk(ident)
+        return ('observed' if data.get('definition') else 'partial'),data
+    if cat=='maps':
+        data=native_map(int(ident));data['map_id']=int(ident)
+        return ('observed' if data.get('definition',{}).get('geometryName',{}).get('value') else 'partial'),data
+    cd=int(ident)
+    if cat=='vehicle_context':
+        ref_item(items,'vehicles',cd)
+        item=native_item(items,'vehicles',ident);ctx=native_vehicle(items,ident)
+        configs=[];config_error=None
+        try:
+            stock=items.getStockVehicle(cd);configs=list(candidates(stock))
+        except Exception as exc:config_error=type(exc).__name__
+        fits=[];fit_error=None
+        try:
+            for target in ('equipment','consumables'):
+                fits.extend([[target,i] for i in ref_ids(items,target)])
+        except Exception as exc:fit_error=type(exc).__name__
+        edges=ref_research(ctx)
+        data=dict(vehicle_id=cd,catalogue=item,context=ctx,configurations=configs,research_edges=edges,fitting_items=fits,configuration_error=config_error,fitting_error=fit_error)
+        complete=bool(ctx.get('stock_parameters') and ctx.get('stock_modules') and configs and not config_error and not fit_error and edges is not None and all(e['status']=='observed_tuple' for e in edges))
+        return ('observed' if complete else 'partial'),data
+    if cat=='configurations':
+        ref_item(items,'vehicles',cd);stock=items.getStockVehicle(cd)
+        data=native_configuration(stock,task['modules'])
+        state=data.get('status')
+        return ('observed' if state=='calculated' else 'rejected' if state=='rejected' else 'unavailable'),data
+    if cat=='fitting':
+        ref_item(items,'vehicles',cd);ref_item(items,task['item_category'],task['item_id'])
+        data=fit_row(items,cd,task['item_id'],task['item_category'])
+        return ('observed' if all(isinstance(v.get('result'),dict) and isinstance(v['result'].get('allowed'),bool) for v in data['slots']) else 'partial'),data
+    ref_item(items,cat,cd)
+    data=native_item(items,cat,ident)
+    complete=bool(data.get('descriptor')) or cat=='vehicles'
+    if cat in ('equipment','consumables'):
+        try:data['fitting_vehicles']=ref_ids(items,'vehicles')
+        except Exception as exc:data['fitting_error']=type(exc).__name__;complete=False
+    return ('observed' if complete else 'partial'),data
+
+def ref_version_hash():
+    roots=[os.getcwd(),os.path.dirname(os.getcwd())]
+    try:
+        import ResMgr
+        roots.extend([ResMgr.appDirectory(),os.path.dirname(os.path.normpath(ResMgr.appDirectory()))])
+    except Exception:pass
+    for root in roots:
+        try:
+            with open(os.path.join(root,'version.xml'),'rb') as f:raw=f.read(256*1024+1)
+            if len(raw)>256*1024:continue
+            ET.fromstring(raw)
+            return hashlib.sha256(raw).hexdigest()
+        except Exception:pass
+    raise Unavailable('Game version hash unavailable')
+
+def ref_request(raw,cfg,session,account,revision,version_hash,now):
+    req=json.loads(raw)
+    required=set(('schema','id','revision','expires','tasks','installation','region','game_version','version_hash','session','account','catalogue'))
+    if not isinstance(req,dict) or set(req)!=required or req['schema']!=1 or req['installation']!=cfg[2] or req['region']!=cfg[1] or req['game_version']!=cfg[3] or req['version_hash']!=version_hash or req['session']!=session or req['account']!=account:return None
+    if not ref_positive(req['revision']) or req['revision']>revision or not isinstance(req['expires'],(float,)+integer_types) or not now<=req['expires']<=now+185:return None
+    for k,n in (('id',32),('catalogue',64)):
+        if not isinstance(req[k],(text_type,bytes)) or not re.match(r'^[a-f0-9]{%d}\Z'%n,req[k]):raise ValueError('Invalid request token')
+    if not isinstance(req['tasks'],list) or not 1<=len(req['tasks'])<=16:raise ValueError('Invalid request batch')
+    seen=set()
+    for entry in req['tasks']:
+        if not isinstance(entry,dict) or set(entry)!=set(('key','task')):raise ValueError('Invalid task envelope')
+        ref_task(entry['task'])
+        if entry['key']!=canonical_digest(entry['task']) or entry['key'] in seen:raise ValueError('Invalid task digest')
+        seen.add(entry['key'])
+    return req
+
+class ReferenceRequests(object):
+    def __init__(self,connector):
+        self.connector=connector;self.active=False;self.cb=None;self.queued=False;self.events=[];self.current=None;self.results=[];self.last=None;self.error=None
+    def queue(self,*a,**k):self.queued=True
+    def dequeue(self,*a,**k):self.queued=False
+    def start(self):
+        try:
+            from PlayerEvents import g_playerEvents
+            for name,fn in [('onEnqueued',self.queue),('onDequeued',self.dequeue),('onAvatarBecomePlayer',self.queue),('onAccountBecomePlayer',self.dequeue)]:
+                ev=getattr(g_playerEvents,name);ev+=fn;self.events.append((ev,fn))
+        except Exception:
+            self.stop();log('Reference requests paused: queue guard unavailable');return
+        self.active=True;self.cb=BigWorld.callback(1.0,self.tick)
+    def ready(self):
+        from helpers import dependency,isPlayerAccount
+        from skeletons.gui.shared import IItemsCache
+        if self.queued or not isPlayerAccount():return None
+        cache=dependency.instance(IItemsCache)
+        if cache is None or cache.waitForSync or not cache.isSynced():return None
+        return cache.items
+    def tick(self):
+        self.cb=None;delay=1.0
+        if not self.active:return
+        try:
+            items=self.ready()
+            if items is None:return
+            cfg=self.connector.cfg
+            path=os.path.join(cfg[0],'reference-request.json')
+            if not os.path.isfile(path):
+                self.current=None;self.results=[];return
+            with open(path,'rb') as f:raw=f.read(512*1024+1)
+            if len(raw)>512*1024:raise ValueError('Reference request too large')
+            req=ref_request(raw,cfg,self.connector.session,account_key(BigWorld.player()),self.connector.revision,ref_version_hash(),time.time())
+            if req is None:return
+            if req['id']==self.last:return
+            if req!=self.current:self.current=req;self.results=[]
+            started=time.time()
+            # Yield frequently; do no work in queue or battle.
+            while len(self.results)<len(req['tasks']) and time.time()-started<0.025:
+                if self.ready() is None or time.time()>req['expires']:break
+                entry=req['tasks'][len(self.results)]
+                try:status,data=ref_collect(items,entry['task']);error=None
+                except Exception as exc:status='unavailable';data=None;error=type(exc).__name__
+                self.results.append(dict(key=entry['key'],status=status,data=data,error=error))
+            if len(self.results)==len(req['tasks']):
+                if self.ready() is None or account_key(BigWorld.player())!=req['account'] or time.time()>req['expires']:return
+                atomic_write(os.path.join(cfg[0],'reference-response.json'),dict(request=req,results=self.results),durable=True)
+                self.last=req['id'];self.current=None;self.results=[];self.error=None
+            else:delay=0.05
+        except Exception as exc:
+            msg=type(exc).__name__
+            if msg!=self.error:log('Reference request deferred: '+msg);self.error=msg
+        finally:
+            if self.active:self.cb=BigWorld.callback(delay,self.tick)
+    def stop(self):
+        self.active=False
+        if self.cb is not None:
+            try:BigWorld.cancelCallback(self.cb)
+            except Exception:pass
+        self.cb=None
+        for ev,fn in self.events:
+            try:ev-=fn
+            except Exception:pass
+        self.events=[]
+        self.current=None;self.results=[]
+
 class Connector(object):
     def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle();self.battles=None
+        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle();self.battles=None;self.references=ReferenceRequests(self)
     def publish(self,status,account=None,data=None,errors=None):
         dest,region,token,version=self.cfg
         self.revision+=1
@@ -935,9 +1531,11 @@ class Connector(object):
         self.cfg=config();self.active=True;self.publish('starting')
         try:self.battles=BattleCollector(self.cfg,self.session);self.battles.bind()
         except Exception as exc:log('Battle collector startup: '+type(exc).__name__)
+        self.references.start()
         self.callback=BigWorld.callback(1.0,self.tick);log('Started v'+VERSION)
     def stop(self):
         self.active=False
+        self.references.stop()
         if self.battles:self.battles.stop()
         if self.callback is not None:
             try:BigWorld.cancelCallback(self.callback)

@@ -31,7 +31,7 @@ class Window(QMainWindow,UpdatePage):
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
         self.update_health_pending=update_health_pending
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.reference_next=0; self.reference_result={}; self.reference_requested=False; self.module_widgets={}; self.module_rows=None
-        self.connector=Connector(paths.root,self.data.player,log); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0
+        self.connector=Connector(paths.root,self.data.player,log,self.data.reconciler); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
@@ -241,7 +241,8 @@ class Window(QMainWindow,UpdatePage):
             b=QPushButton(title);b.clicked.connect(fn);row.addWidget(b);self.db_buttons.append(b)
         dl.addLayout(row)
         dl.addWidget(label('Reference maintenance','heading'))
-        self.reference_label=label('Automatic checks when World of Tanks is closed.');dl.addWidget(self.reference_label)
+        self.reference_label=label('Automatic file checks when World of Tanks is closed.');dl.addWidget(self.reference_label)
+        self.reconciliation_label=label('Reconciliation: waiting for file comparison');dl.addWidget(self.reconciliation_label)
         self.reference_auto=QCheckBox('Automatically check for game data changes');self.reference_auto.setChecked(self.settings.flag('reference_auto'));self.reference_auto.toggled.connect(self.reference_toggle);dl.addWidget(self.reference_auto)
         rr=QHBoxLayout();self.reference_button=QPushButton('Check for database changes');self.reference_button.clicked.connect(self.reference_request);rr.addWidget(self.reference_button)
         self.reference_history=QPushButton('View maintenance history');self.reference_history.clicked.connect(self.show_reference_history);rr.addWidget(self.reference_history);dl.addLayout(rr)
@@ -264,13 +265,17 @@ class Window(QMainWindow,UpdatePage):
         busy=self.update_health_pending or self.db_job is not None or self.backup_job is not None or self.update_job is not None or self.update_shutdown or self.connector_installing or self.backups.pending.exists()
         self.reference_button.setEnabled(not busy and self.data.catalogue.pack is not None)
         self.reference_history.setEnabled(bool(self.reference_result.get('history')))
+        rec=self.data.reconciler.status();msg='Reconciliation: '+rec['status']
+        if 'files' in rec:msg+=f"\nDefinitions applied: {rec['files']} | Current records: {rec['entities']}\nGame requests: {rec['observed']+rec['rejected']} answered | {rec['waiting']} waiting | {rec['review']} need review\nFiles awaiting native verification: {rec['pending_members']}"
+        if rec.get('waiting'):msg+='\nInstall the current Connector and enter the garage to continue.'
+        self.reconciliation_label.setText(msg)
         if busy or self.data.catalogue.pack is None:return
         game=self.settings.values['game_path']
         if not game:
             self.reference_label.setText('Select the World of Tanks folder in Settings to enable reference checks.');return
         if not self.reference_requested and (not self.settings.flag('reference_auto') or time.monotonic()<self.reference_next):return
         self.reference_requested=False;self.reference_next=time.monotonic()+120
-        self.db_start('Reference maintenance',lambda cancel:self.data.reference.check(game,cancel,current=lambda:self.settings.values['game_path']==game))
+        self.db_start('Reference maintenance',lambda cancel:self.data.check_reference(game,cancel,current=lambda:self.settings.values['game_path']==game))
     def connector_page(self,l):
         l.addWidget(label('Read-only Connector '+CONNECTOR_VERSION,'heading'))
         l.addWidget(label('Set and save the World of Tanks folder in Settings. Select your actual account region. Close the game before installing or updating the Connector.'))
@@ -387,7 +392,8 @@ class Window(QMainWindow,UpdatePage):
                 if isinstance(result,dict) and result.get('kind')=='reference-maintenance':
                     if 'history' not in result and 'history' in self.reference_result:result['history']=self.reference_result['history']
                     self.reference_result=result;msg=result['status']
-                    if 'game_patch' in result:msg+='\nInstalled patch: '+result['game_patch']+' | Definitions observed: '+str(result['observed'])+' | Reconciliation pending: '+str(result['pending'])
+                    if 'reconciliation' in result and 'files' in result['reconciliation']:msg='File comparison complete; saved definitions applied'
+                    if 'game_patch' in result:msg+='\nInstalled patch: '+result['game_patch']+' | Definitions observed: '+str(result['observed'])+' | Changed source files: '+str(result['pending'])
                     if result.get('affected'):msg+='\nAffected: '+', '.join(result['affected'])
                     self.reference_label.setText(msg);self.db_status.setText(msg)
                     if msg.startswith('Deferred'):self.reference_next=time.monotonic()+30

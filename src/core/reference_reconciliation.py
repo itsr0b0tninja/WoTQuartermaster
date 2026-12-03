@@ -21,7 +21,7 @@ TERMINAL={'observed','partial','unavailable','rejected'}
 def dump(x):return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False)
 def positive(x):return type(x) is int and 0<x<=0xffffffff
 def exact_id(s):return isinstance(s,str) and s.isdecimal() and len(s)<=10 and positive(int(s))
-def task_key(task):return digest(canonical(task))
+def task_key(task):return digest(dump(task).encode('ascii'))
 def shape_task(task):
     if not isinstance(task,dict):raise ValueError('Invalid reference task')
     cat=task.get('category');identity=task.get('identity')
@@ -143,16 +143,25 @@ class Reconciler:
                         historical_names.setdefault(member,set()).add((r['category'],r.get('nation'),r['name'].lower()))
                 # Reverse installable/research links reach the vehicles using a
                 # changed shared component, instead of scanning every vehicle.
-                relationships=[]
+                from collections import defaultdict,deque
+                reverse=defaultdict(set);research=[]
                 for r in source_dicts(pack,'data_file_relationships',gate):
-                    if r.get('target_record') is not None:relationships.append((r['target_record'],r['parent_record']))
-                for _ in range(32):
-                    gate.check();changed=False
-                    for target,parent in relationships:
-                        if target not in record_members or parent is None:continue
-                        deps=record_members.setdefault(parent,set());before=len(deps);deps.update(record_members[target]);changed|=len(deps)!=before
-                    if not changed:break
-                else:raise ValueError('Reference dependency graph did not settle')
+                    a,b=r.get('target_record'),r.get('parent_record')
+                    if a is None or b is None:continue
+                    if r['kind'] in ('installable','shared_base','first_component_candidate','gun_ammunition'):reverse[a].add(b)
+                    elif r['kind']=='research':research.append((a,b))
+                todo=deque(record_members)
+                while todo:
+                    gate.check();target=todo.popleft()
+                    for parent in reverse[target]:
+                        deps=record_members.setdefault(parent,set());before=len(deps);deps.update(record_members[target])
+                        if len(deps)!=before:todo.append(parent)
+                # Research links need one direct predecessor, not the entire
+                # upstream technology tree (which did not change).
+                related={}
+                for target,parent in research:
+                    if target in record_members:related.setdefault(parent,set()).update(record_members[target])
+                for parent,deps in related.items():record_members.setdefault(parent,set()).update(deps)
                 headers={};linked=[]
                 for r in source_dicts(pack,'identity_links',gate):
                     deps=record_members.get(r['file_record'])
@@ -173,7 +182,7 @@ class Reconciler:
                 for member,(_,cat,nat) in members.items():
                     gate.check()
                     old=historical_names.get(member,set())
-                    for ec,en,name,role in db.execute('SELECT category,nation,name,role FROM entities WHERE member=?',(member,)):
+                    for ec,en,name,role in db.execute('SELECT category,nation,name,role FROM entities WHERE member=?',(member,)).fetchall():
                         target='vehicles' if ec=='vehicle_list' else ec
                         if target not in ITEMS|{'maps','crew_perks'} or role in ('document','component_id_entry','vehicle_local_or_override'):continue
                         if (ec,en,name.lower()) in old:continue
@@ -203,21 +212,9 @@ class Reconciler:
                 for r in source_dicts(pack,'module_links',gate):
                     for member in by_module.get((r['category'],r['module_id']),()):
                         self.add(db,member,{'category':'vehicle_context','identity':str(r['vehicle_id'])})
-                # Fitting refresh only for affected vehicle/item pairs.
-                vehicles={};items={}
-                for member,raw in db.execute('SELECT d.member,t.request FROM dependencies d JOIN tasks t ON t.key=d.task'):
-                    task=json.loads(raw)
-                    if task['category']=='vehicle_context':vehicles.setdefault(int(task['identity']),set()).add(member)
-                    if task['category'] in ('equipment','consumables'):items.setdefault((task['category'],int(task['identity'])),set()).add(member)
-                profiles={}
-                for r in source_dicts(pack,'fit_vehicle_profiles',gate):
-                    if r['vehicle_id'] in vehicles or items:profiles.setdefault(r['profile_id'],[]).append(r['vehicle_id'])
-                for r in source_dicts(pack,'fit_profile_entries',gate):
-                    key=(r['category'],r['item_id'])
-                    if r['profile_id'] not in profiles or key[0] not in ('equipment','consumables'):continue
-                    for vid in profiles[r['profile_id']]:
-                        for member in vehicles.get(vid,set())|items.get(key,set()):
-                            self.add(db,member,{'category':'fitting','identity':str(vid),'item_category':key[0],'item_id':key[1]})
+                # Configuration and fitting requests are expanded from the
+                # current game's actual module pools and item identities as
+                # replies arrive. This also covers newly introduced items.
                 gate.check(force=True)
                 if self.catalogue.sha!=sha or version_digest(game)!=state['version_sha256']:raise ValueError('Reference source changed while reconciling')
                 db.executemany('INSERT INTO meta VALUES(?,?)',dict(schema=str(SCHEMA),catalogue=sha,game=str(game),version_hash=state['version_sha256'],patch=state['summary']['game_patch']).items())
@@ -238,21 +235,41 @@ class Reconciler:
             if isinstance(data,dict) and status in ('observed','partial'):
                 if task['category']=='vehicle_context':
                     if data.get('vehicle_id')!=int(task['identity']) or not isinstance(data.get('catalogue'),dict) or not isinstance(data.get('context'),dict) or not isinstance(data.get('configurations'),list):raise ValueError('Wrong vehicle response')
+                    deps=db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall()
+                    if (data['catalogue'].get('identity') or {}).get('intCD',{}).get('value')!=int(task['identity']) or data['context'].get('vehicle_id')!=int(task['identity']):raise ValueError('Wrong native vehicle identity')
                     for m in data['configurations']:
                         child={'category':'configurations','identity':task['identity'],'modules':m};shape_task(child)
-                        for (member,) in db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall():self.add(db,member,child)
+                        for (member,) in deps:self.add(db,member,child)
+                    fits=data.get('fitting_items',[])
+                    if not isinstance(fits,list):raise ValueError('Invalid fitting identities')
+                    for fit in fits:
+                        if not isinstance(fit,list) or len(fit)!=2:raise ValueError('Invalid fitting identity')
+                        child={'category':'fitting','identity':task['identity'],'item_category':fit[0],'item_id':fit[1]};shape_task(child)
+                        for (member,) in deps:self.add(db,member,child)
                 elif task['category']=='resolve':
                     ids=data.get('identities')
-                    if not isinstance(ids,list) or len(ids)!=1:raise ValueError('Unresolved native identity')
-                    child=task_for(task['target'],ids[0])
-                    if not child:raise ValueError('Invalid resolved identity')
-                    for (member,) in db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall():self.add(db,member,child)
+                    if not isinstance(ids,list) or not ids or len(ids)!=len(set(ids)) or (task['target']!='maps' and len(ids)!=1):raise ValueError('Unresolved native identity')
+                    for ident in ids:
+                        child=task_for(task['target'],ident)
+                        if not child:raise ValueError('Invalid resolved identity')
+                        for (member,) in db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall():self.add(db,member,child)
                 elif task['category']=='configurations':
                     if data.get('modules')!=task['modules']:raise ValueError('Wrong configuration response')
                 elif task['category']=='fitting':
                     if data.get('vehicle_id')!=int(task['identity']) or data.get('item_id')!=task['item_id'] or data.get('category')!=task['item_category']:raise ValueError('Wrong fitting response')
                 elif task['category'] in ITEMS:
                     if (data.get('identity') or {}).get('intCD',{}).get('value')!=int(task['identity']):raise ValueError('Wrong item response')
+                    if task['category'] in ('equipment','consumables'):
+                        vids=data.get('fitting_vehicles',[])
+                        if not isinstance(vids,list) or not all(positive(vid) for vid in vids):raise ValueError('Invalid fitting vehicle IDs')
+                        deps=db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall()
+                        for vid in vids:
+                            child={'category':'fitting','identity':str(vid),'item_category':task['category'],'item_id':int(task['identity'])}
+                            for (member,) in deps:self.add(db,member,child)
+                elif task['category']=='maps':
+                    if data.get('map_id')!=int(task['identity']):raise ValueError('Wrong map response')
+                elif task['category']=='crew_perks':
+                    if data.get('name')!=task['identity']:raise ValueError('Wrong perk response')
             db.execute('UPDATE tasks SET status=?,result=?,error=? WHERE key=? AND status=?',(status,dump(data),error,item['key'],'pending'))
         db.execute('DELETE FROM exchange')
     def exchange(self,folder,game,metadata,snapshot,now,cancel):
@@ -276,10 +293,17 @@ class Reconciler:
                         if isinstance(reply,dict) and reply.get('request')==request:
                             self.apply_response(db,request,reply,now);request=None
                             self.log.debug('Catalogue','REFERENCE_RESPONSE_ACCEPTED','Targeted game information saved')
-                    if request:return
+                    if request:
+                        # A restart or interrupted file write must not strand a
+                        # persisted request. Restore its exact envelope.
+                        encoded=dump(request).encode('ascii')
+                        if not req_path.exists() or read_bytes(req_path,512*1024)!=encoded:atomic_bytes(req_path,encoded)
+                        return
                 elif request:
                     for item in request['tasks']:
-                        db.execute("UPDATE tasks SET status=CASE WHEN attempts>=4 THEN 'unavailable' ELSE 'pending' END,due=?,error='Request expired or session changed' WHERE key=? AND status='pending'",(now+10,item['key']))
+                        # Session transitions/queue pauses are not failed native
+                        # calls. Retain the task and back off without discarding it.
+                        db.execute("UPDATE tasks SET due=?,error='Request expired or session changed' WHERE key=? AND status='pending'",(now+min(120,10*max(1,db.execute('SELECT attempts FROM tasks WHERE key=?',(item['key'],)).fetchone()[0])),item['key']))
                     db.execute('DELETE FROM exchange');request=None
                 selected=db.execute("SELECT key,request FROM tasks WHERE status='pending' AND due<=? ORDER BY CASE WHEN json_extract(request,'$.category')='vehicle_context' THEN 0 WHEN json_extract(request,'$.category')='resolve' THEN 1 WHEN json_extract(request,'$.category')='configurations' THEN 3 WHEN json_extract(request,'$.category')='fitting' THEN 4 ELSE 2 END,key LIMIT 16",(now,)).fetchall()
                 if selected:
@@ -291,9 +315,46 @@ class Reconciler:
                 atomic_bytes(req_path,dump(request).encode('ascii'))
             elif req_path.exists():
                 req_path.unlink()
+    def historical_value(self,pack,ident):
+        # Existing 0.9.6.1 pooled and nested values, verified before decoding.
+        if 'nested_values' in pack.sections:
+            nested=pack.source_rows('nested_values',ident,1)
+            if nested:
+                parts=pack.source_rows('nested_parts',ident,1000)
+                chunks=[]
+                for i,p in enumerate(parts):
+                    if p['ordinal']!=i:raise ValueError('Incomplete historical value')
+                    row=pack.source_rows('nested_chunks',p['chunk_id'],1)
+                    if not row:raise ValueError('Missing historical chunk')
+                    chunks.append(row[0]['chunk'])
+                raw=''.join(chunks).encode('utf-8')
+                if len(raw)!=nested[0]['raw_bytes'] or digest(raw)!=nested[0]['raw_sha256']:raise ValueError('Historical value checksum mismatch')
+                return json.loads(raw)
+        rows=pack.source_rows('value_pool',ident,1)
+        if not rows:raise ValueError('Missing historical value')
+        return json.loads(rows[0]['value'])
+    def historical_native(self,category,identity,limit,offset):
+        pack=self.catalogue.pack
+        if pack is None or not {'native_catalogue'}<=set(pack.indices):return {'quality':'historical_or_unknown','records':[]}
+        rows=pack.lookup('native_catalogue',[category,identity],min(1000,limit+offset))[offset:offset+limit]
+        out=[]
+        for row in rows:
+            rid=row['id']
+            parts=pack.source_rows('native_document_parts',rid,1000) if 'native_document_parts' in pack.sections else []
+            if parts:
+                data={}
+                for i,p in enumerate(parts):
+                    if p['ordinal']!=i:raise ValueError('Incomplete historical document')
+                    k=json.loads(p['key_json']);data[k]=self.historical_value(pack,p['value_id'])
+            elif 'native_document_fallback' in pack.sections:
+                f=pack.source_rows('native_document_fallback',rid,1)
+                data=self.historical_value(pack,f[0]['value_id']) if f else None
+            else:data=None
+            out.append(dict(quality='historical_unverified',identity=identity,category=category,data=data))
+        return {'quality':'historical_unverified' if out else 'historical_or_unknown','records':out}
     def read(self,category,identity,limit=100,offset=0):
         if type(limit) is not int or not 1<=limit<=1000 or type(offset) is not int or offset<0 or not isinstance(category,str) or not isinstance(identity,str):raise ValueError('Invalid current reference query')
-        if not self.path.exists():return {'quality':'not_reconciled','records':[]}
+        if not self.path.exists():return self.historical_native(category,identity,limit,offset) if category!='file' else {'quality':'not_reconciled','records':[]}
         with self.lock,closing(self.connect()) as db:
             if not self.active(db):return {'quality':'not_reconciled','records':[]}
             if category=='file':
@@ -301,5 +362,14 @@ class Reconciler:
                 if m is None:return {'quality':'historical_or_unknown','records':[]}
                 fields=[dict(path=p,category=c,nation=n,name=name,owner=o,local_id=i,role=r,fields=json.loads(v)) for p,c,n,name,o,i,r,v in db.execute('SELECT path,category,nation,name,owner,local_id,role,fields FROM entities WHERE member=? ORDER BY path,category LIMIT ? OFFSET ?',(identity,limit,offset))]
                 return dict(quality='file_observed',sha256=m[0],change=m[1],category=m[2],nation=m[3],note=m[4],records=fields)
-            result=[dict(request=json.loads(r),quality=s,data=json.loads(v) if v is not None else None,error=e) for r,s,v,e in db.execute("SELECT request,status,result,error FROM tasks WHERE json_extract(request,'$.category')=? AND json_extract(request,'$.identity')=? ORDER BY key LIMIT ? OFFSET ?",(category,identity,limit,offset))]
-            return {'quality':'current_observations' if result else 'historical_or_unknown','records':result}
+            requested='vehicle_context' if category in ('vehicles','research') else category
+            result=[dict(request=json.loads(r),quality=s,data=json.loads(v) if v is not None else None,error=e) for r,s,v,e in db.execute("SELECT request,status,result,error FROM tasks WHERE json_extract(request,'$.category')=? AND json_extract(request,'$.identity')=? ORDER BY key LIMIT ? OFFSET ?",(requested,identity,limit,offset))]
+            if result:
+                if category=='research':
+                    for row in result:
+                        if row['data'] is not None:row['data']=row['data'].get('research_edges')
+                if category=='vehicles':
+                    for row in result:
+                        if row['data'] is not None:row['data']=row['data'].get('catalogue')
+                return {'quality':'current_observations','records':result}
+            return self.historical_native(category,identity,limit,offset)

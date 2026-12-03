@@ -154,6 +154,11 @@ def records(member,category,nation,root):
         local_id=integer(value(get(node,'id')))
         if role=='component_id_entry':local_id=integer(value(node))
         fields={}
+        # Retain all direct values and ordered duplicate fields, even when
+        # a source does not yet have a reader-confirmed unit or interpretation.
+        for i,child in enumerate(children(node)):
+            tag=str(child.get('name',''));where=path_string(path)+'/'+pathpart(child,i)
+            fields[where]={'field':tag,'value':typed(child),'unit':None,'path':where,'quality':'file_observed_semantics_unverified'}
         for field,unit in FIELDS.get(cat,{}).items():
             child,where=locate(node,path_string(path),field)
             if child is not None:
