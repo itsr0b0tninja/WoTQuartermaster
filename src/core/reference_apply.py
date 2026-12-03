@@ -15,12 +15,13 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS effective_rows(section TEXT NOT NULL, row_key TEXT NOT NULL, first_key TEXT NOT NULL, row_json TEXT, PRIMARY KEY(section,row_key));
         CREATE INDEX IF NOT EXISTS effective_source ON effective_rows(section,first_key);
         CREATE TABLE IF NOT EXISTS effective_indices(name TEXT NOT NULL,row_key TEXT NOT NULL,row_json TEXT NOT NULL,PRIMARY KEY(name,row_key));
+        CREATE TABLE IF NOT EXISTS effective_sequence(section TEXT PRIMARY KEY,next_id INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS effective_documents(category TEXT NOT NULL,identity TEXT NOT NULL,data TEXT NOT NULL,quality TEXT NOT NULL,PRIMARY KEY(category,identity));
     ''')
 
 
 def clear(db):
-    for table in ('effective_rows','effective_indices','effective_documents'):
+    for table in ('effective_rows','effective_indices','effective_documents','effective_sequence'):
         db.execute('DELETE FROM '+table)
 
 
@@ -37,8 +38,10 @@ def put(db,pack,section,row,deleted=False):
 
 def new_id(db,section):
     # Negative IDs are local-only; original positive IDs stay stable.
-    row=db.execute('SELECT min(CAST(row_key AS INTEGER)) FROM effective_rows WHERE section=?',(section,)).fetchone()[0]
-    return min(0,row or 0)-1
+    db.execute('INSERT OR IGNORE INTO effective_sequence VALUES(?,-1)',(section,))
+    k=db.execute('SELECT next_id FROM effective_sequence WHERE section=?',(section,)).fetchone()[0]
+    db.execute('UPDATE effective_sequence SET next_id=? WHERE section=?',(k-1,section))
+    return k
 
 
 def pooled(db,pack,value):
@@ -57,6 +60,10 @@ def source(db,pack,section,first,limit=100):
             if value is not None:out.append(json.loads(value))
         else:out.append(row)
     out.extend(json.loads(v) for v in replacements.values() if v is not None)
+    if section in pack.sections:
+        sort=pack.sections[section][2]
+        out.sort(key=lambda r:tuple((r.get(k) is not None,r.get(k)) for k in sort))
+    elif section=='native_document_parts':out.sort(key=lambda r:r['ordinal'])
     return out[:limit]
 
 
@@ -110,6 +117,15 @@ def local_price(node,integer,kids):
     return {currencies[0] if currencies else 'credits':v}
 
 
+def price_value(value,integer):
+    if isinstance(value,dict) and 'children' not in value and value and all(k in ('credits','gold','crystal','eventCoin','bpcoin','equipCoin') for k in value):
+        return value if all(integer(v) is not None for v in value.values()) else None
+    if isinstance(value,dict):
+        return local_price(value,integer,lambda n:n.get('children',[]))
+    amount=integer(value)
+    return {'credits':amount} if amount is not None else None
+
+
 def patch_document(db,pack,cat,ident,data,quality,baseline):
     """Make native replies visible through the original catalogue/source APIs.
     Preserve existing fields that were not supplied by the targeted observation.
@@ -139,9 +155,18 @@ def patch_document(db,pack,cat,ident,data,quality,baseline):
     # Do not overwrite ambiguous configuration records with the same vehicle ID.
     if len(headers)!=1:return current
     rid=headers[0]['id']
-    for r in source(db,pack,'native_document_parts',rid,1000):put(db,pack,'native_document_parts',r,True)
-    for i,(k,v) in enumerate(sorted(current.items())):
-        put(db,pack,'native_document_parts',dict(row_id=rid,ordinal=i,key_json=j(k),value_id=pooled(db,pack,v)))
+    prior=source(db,pack,'native_document_parts',rid,1000)
+    remaining={json.loads(r['key_json']):r for r in prior}
+    # Preserve existing part IDs and order; update only changed values.
+    ordinal=max((r['ordinal'] for r in prior),default=-1)+1
+    for k,v in current.items():
+        r=remaining.get(k)
+        if r is not None:
+            if isinstance(old,dict) and k in old and old[k]==v:continue
+            put(db,pack,'native_document_parts',dict(r,value_id=pooled(db,pack,v)))
+        else:
+            put(db,pack,'native_document_parts',dict(row_id=rid,ordinal=ordinal,key_json=j(k),value_id=pooled(db,pack,v)))
+            ordinal+=1
     return current
 
 
@@ -171,6 +196,7 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
     precise changes and new named entities for the existing request planner.
     All writes are in the caller's transaction, with the original pack intact.
     """
+    if not members:return dict(changed={},records={},new_entities=[],removed=[],counts={})
     sources={r['member']:r for r in rows(pack,'file_sources',gate) if r['member'] in members}
     ids={r['id']:m for m,r in sources.items()}
     all_records=list(rows(pack,'file_records',gate)); rec_by_id={r['id']:r for r in all_records}

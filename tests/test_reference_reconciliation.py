@@ -13,7 +13,7 @@ class ReconciliationTests(unittest.TestCase):
         fixtures.ReferenceTests.setUp(self)
         p=self.root/'base.qmpack'
         sections=[
-          ('file_records',['id','category','nation','name','source_id'],[[10,'vehicles','usa','TestTank',1]]),
+          ('file_records',['id','category','nation','name','source_id','path','owner'],[[10,'vehicles','usa','TestTank',1,'/root',None]]),
           ('identity_links',['native_row','category','identity','file_record'],[[20,'vehicles','129',10]]),
           ('native_row_headers',['id','category','identity'],[[20,'vehicles','129']]),
           ('data_file_fields',['id','record_id','field','value_json','unit','source_id','path','status'],[[30,10,'speed',1,None,1,'/root/speed[0]','file_value']]),
@@ -49,6 +49,8 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(self.cat.pack.rule('rule')['value'],{'example':True})
         self.assertEqual(self.check()['hashed'],0)
         self.assertEqual(self.prepare()['waiting'],1)
+        row=self.r.source('data_file_fields',30,1)[0]
+        self.assertEqual(json.loads(self.r.source('value_pool',row['value_json'],1)[0]['value']),'45')
     def test_response_never_expands_configurations_or_fitting(self):
         self.prepare();req=self.exchange();self.assertEqual(len(req['tasks']),1)
         task=req['tasks'][0];self.assertEqual(task['task'],{'category':'vehicle_context','identity':'129'})
@@ -61,6 +63,8 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(self.r.read('research','129')['records'][0]['data'][0]['xp'],1234)
         self.assertEqual(self.prepare()['waiting'],0)
         self.assertEqual(self.prepare()['requests'],1)
+        self.assertEqual(self.prepare()['status'],'Database up to date')
+        self.assertEqual(self.r.read('vehicles','129')['records'][0]['data']['identity']['intCD']['value'],129)
     def test_same_values_changed_file_no_requests(self):
         self.put('scripts.pkg',{fixtures.A:b'<root> <speed>40</speed> </root>'})
         self.assertEqual(self.check()['pending'],1)

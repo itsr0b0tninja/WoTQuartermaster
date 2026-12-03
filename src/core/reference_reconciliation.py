@@ -195,14 +195,15 @@ class Reconciler:
                     for member,fid,field,old,new in values:
                         for cat,ident in links[rid]:
                             if cat not in ITEMS|{'maps','crew_perks','vehicle_context'}:continue
-                            if field=='base_price' and cat in ITEMS and isinstance(old,dict) and isinstance(new,dict):
-                                baseline=self.baseline_document(cat,ident)
+                            if field in ('price','base_price') and cat in ITEMS:
+                                oldprice=active_data.price_value(old,integer);newprice=active_data.price_value(new,integer)
+                                baseline=self.baseline_document(cat,ident) if oldprice is not None and newprice is not None else None
                                 if isinstance(baseline,dict):
                                     buy=baseline.get('base_buy')
-                                    if isinstance(buy,dict) and {k:v for k,v in buy.items() if v}=={k:v for k,v in old.items() if v}:
-                                        money={k:None for k in buy};money.update(new)
+                                    if isinstance(buy,dict) and {k:v for k,v in buy.items() if v}=={k:v for k,v in oldprice.items() if v}:
+                                        money={k:None for k in buy};money.update(newprice)
                                         active_data.patch_document(db,pack,cat,ident,{'base_buy':money},'file_reconciled',self.baseline_document)
-                                        prices.add(fid);applied.add(fid)
+                                        prices.add(fid);applied.add(fid);patches.setdefault((cat,ident),{})['base_buy']=money
                                         # The game's sell price can have a distinct
                                         # rule. Keep that request to this item.
                                         if baseline.get('base_sell') is None:continue
@@ -214,6 +215,13 @@ class Reconciler:
                             try:shape_task(task)
                             except ValueError:continue
                             self.add(db,member,task);requested.add((cat,ident))
+                # Update the existing price fact (not just the document).
+                buy_patches={k:v['base_buy'] for k,v in patches.items() if 'base_buy' in v}
+                if buy_patches:
+                    for fact in source_dicts(pack,'native_fact_values',gate):
+                        if symbols.get(fact['accessor'])!='item.buyPrices.itemPrice.defPrice':continue
+                        k=(symbols.get(fact['category']),symbols.get(fact['identity']))
+                        if k in buy_patches:active_data.update_fact(db,pack,fact,buy_patches[k])
                 # Existing module-to-vehicle links are reused for changed
                 # physical fields only. No new combinations or fitting scans.
                 physical={'weight','power','maxHealth','maxLoad','rotationSpeed','terrainResistance','reloadTime','aimingTime','circularVisionRadius','shotDispersionRadius','damage/armor','speedLimits','hull','armor','invisibility','unlocks'}
@@ -242,7 +250,7 @@ class Reconciler:
                 # in the active catalogue. Do not delete a vehicle merely
                 # because a mode-specific override disappeared.
                 for member,record in changes['removed']:
-                    if record['category']!='vehicle_list' or not member.startswith('scripts.pkg/'):continue
+                    if record['category']!='vehicle_list' or not member.startswith('scripts.pkg/') or 'native_catalogue' not in pack.indices:continue
                     for cat,ident in links[record['id']]:
                         if cat not in ('vehicles','vehicle_context'):continue
                         for h in pack.lookup('native_catalogue',[cat,ident],100):
@@ -434,6 +442,8 @@ class Reconciler:
                     for row in result:
                         if row['data'] is not None and 'catalogue' in row['data']:row['data']=row['data']['catalogue']
                 return {'quality':'current_observations','records':result}
+            pack=self.catalogue.pack
+            if 'native_catalogue' in pack.indices and not active_data.lookup(db,pack,'native_catalogue',[category,identity],1):return {'quality':'not_present','records':[]}
             original=self.historical_native(category,identity,limit,offset)
             updates=list(db.execute('SELECT accessor,value FROM fact_updates WHERE category=? AND identity=?',(category,identity)))
             if updates:
