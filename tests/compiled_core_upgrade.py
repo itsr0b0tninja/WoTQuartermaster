@@ -1,4 +1,4 @@
-"""Verify actual A-v0.2.4.4 helper updating to separately compiled A-v0.3.0.
+"""Verify actual A-v0.3.0 helper updating to separately compiled A-v0.3.1.
 Synthetic catalogue and account; no private data, no game files.
 """
 import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 old_exe,new_exe,old_source=(Path(a).resolve() for a in sys.argv[1:4])
-garage_asset=Path(sys.argv[4]).resolve()
+garage_asset,crew_asset,previous_garage=(Path(a).resolve() for a in sys.argv[4:7])
 sys.path.insert(0,str(old_source))
 from src.core import updater as u
 from src.core.foundation import Paths,VERSION,Settings
@@ -15,8 +15,8 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
-assert VERSION=='A-v0.2.4.4'
-NEXT='A-v0.3.0'
+assert VERSION=='A-v0.3.0'
+NEXT='A-v0.3.1'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
@@ -36,14 +36,20 @@ def main():
     with zipfile.ZipFile(game/'res'/'packages'/'scripts.pkg','w') as z:z.writestr(name,new)
     original_digest=cat.sha
     Settings(root).update(safe_modules='no',update_checks='no',game_path=str(game),reference_auto='yes')
+    from src.core.modules import ModuleStore,Package
+    old=Package.parse(previous_garage.read_bytes());assert old.version=='0.1.1'
+    ModuleStore(root).install(old.raw,approved_digest=old.digest,allow_third_party=True)
+    u.save_json(root/u.TRUST,{'garage':old.digest})
     log=Diagnostics(root/'logs')
     try:
         backups=Backups(root,db,log,cat)
         e=dict(version=NEXT,asset=u.EXE,release=NEXT,url=u.RELEASE+NEXT+'/'+u.EXE,**u.fingerprint(new_exe),min_core=VERSION,max_core=NEXT,player_schema=1,notes='Core updater acceptance test')
-        module=dict(version='0.1.0',asset='garage.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/garage.qmodule',**u.fingerprint(garage_asset),min_core=NEXT,max_core='A-v0.3.4',player_schema=1,notes='Official Garage module')
-        manifest=u.parse_manifest(json.dumps(dict(schema=2,components={'desktop':e,'module:garage':module})).encode())
-        with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(new_exe if entry['asset']==u.EXE else garage_asset,dest)):
-            token=u.prepare(root,backups,manifest,['desktop','module:garage'],threading.Event())
+        module=dict(version='0.1.2',asset='garage.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/garage.qmodule',**u.fingerprint(garage_asset),min_core=NEXT,max_core='A-v0.3.4',player_schema=1,notes='Official Garage module')
+        crew=dict(version='0.1.0',asset='crew.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/crew.qmodule',**u.fingerprint(crew_asset),min_core=NEXT,max_core='A-v0.3.4',player_schema=1,notes='Official Crew module')
+        manifest=u.parse_manifest(json.dumps(dict(schema=2,components={'desktop':e,'module:garage':module,'module:crew':crew})).encode())
+        assets={u.EXE:new_exe,'garage.qmodule':garage_asset,'crew.qmodule':crew_asset}
+        with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(assets[entry['asset']],dest)):
+            token=u.prepare(root,backups,manifest,['desktop','module:garage','module:crew'],threading.Event())
         tx=u.transaction(root,token)
         obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed');u.save_json(obsolete/'plan.json',{'old_test_plan':True})
         unfinished=u.transaction(root,'2'*32);shutil.copytree(tx,unfinished)
@@ -68,7 +74,10 @@ def main():
             time.sleep(.2)
         assert 'HEALTH_CONFIRMED' in content and 'RECONCILIATION_PREPARED' in content and 'STAGING_CLEANUP' in content,content[-12000:]
         assert 'GARAGE_PAGE_READY' in content and content.index('GARAGE_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
+        assert 'CREW_PAGE_READY' in content and content.index('CREW_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert content.index('HEALTH_CONFIRMED')<content.index('REFERENCE_HASH_START')
+        index=u.read_json(root/'modules'/'installed-alpha.json')['modules']['crew'];assert index['enabled'] and index['sha256']==crew['sha256']
+        u.verify(root/'modules'/'packages'/(crew['sha256']+'.qmodule'),crew)
         index=u.read_json(root/'modules'/'installed-alpha.json')['modules']['garage'];assert index['enabled'] and index['sha256']==module['sha256']
         u.verify(root/'modules'/'packages'/(module['sha256']+'.qmodule'),module)
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
