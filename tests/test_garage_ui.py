@@ -27,7 +27,7 @@ class GarageUI(unittest.TestCase):
                 from src.core.modules import Package
                 p=Package.parse(raw);store.install(raw,approved_digest=p.digest,allow_third_party=True)
                 rt=Runtime(store,log,tasks,events,allow_third_party=True);rt.settings=settings;rt.data=DataServices(paths.root,log);rt.data.garage.reconciler=Reconciler();db=rt.data.player
-                a=db.activate('eu','a','s');c=config();d=config(8,17);d['userName']='Other Tank';d['isPremium']=True;other=inventory(8,17,'Other Tank');other.update(tier=10,combat_xp=1000,nation_id=2);db.write(a,db.revision(a),[('garage','inventory',[inventory(),other],'verified'),('garage','configurations',[{'inventory_id':7,'vehicle':c},{'inventory_id':8,'vehicle':d}],'verified'),('garage','selected',{'inventory_id':7,'tank_id':1},'verified'),('garage','performance.7',performance(c),'verified')])
+                a=db.activate('eu','a','s');c=config();d=config(8,17);d['userName']='Other Tank';d['isPremium']=True;d['type']='heavyTank';other=inventory(8,17,'Other Tank');other.update(tier=10,combat_xp=1000,nation_id=2);db.write(a,db.revision(a),[('garage','inventory',[inventory(),other],'verified'),('garage','configurations',[{'inventory_id':7,'vehicle':c},{'inventory_id':8,'vehicle':d}],'verified'),('garage','selected',{'inventory_id':7,'tank_id':1},'verified'),('garage','performance.7',performance(c),'verified')])
                 rt.load();page=rt.page('Garage');page.show()
                 def wait(pred):
                     end=time.monotonic()+10
@@ -57,10 +57,10 @@ class GarageUI(unittest.TestCase):
                 page.tabs.setCurrentIndex(0)
                 def order():
                     return [page.vehicles.item(i).data(Qt.ItemDataRole.UserRole) for i in range(page.vehicles.count())]
-                for sort in ('Tier','Nation','Combat XP','Premium status'):
+                for sort,ascending in (('Tier',[7,8]),('Nation',[8,7]),('Vehicle class',[8,7]),('Combat XP',[7,8]),('Premium status',[7,8])):
                     page.sort_by.setCurrentText(sort);page.sort_order.setCurrentText('Ascending')
-                    self.assertEqual(order(),[7,8]);self.assertEqual(page.inspected,7)
-                    page.sort_order.setCurrentText('Descending');self.assertEqual(order(),[8,7]);self.assertEqual(page.inspected,7)
+                    self.assertEqual(order(),ascending);self.assertEqual(page.inspected,7)
+                    page.sort_order.setCurrentText('Descending');self.assertEqual(order(),ascending[::-1]);self.assertEqual(page.inspected,7)
                 page.sort_by.setCurrentText('Vehicle name');page.sort_order.setCurrentText('Ascending')
                 self.assertEqual(order(),[8,7])
                 # Immediate heading, then cached return with no new read.
