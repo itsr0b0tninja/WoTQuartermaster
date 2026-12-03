@@ -2,16 +2,28 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.4.4",
+      "version": "A-v0.3.0",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.4.4",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4.4/WoTQuartermaster.exe",
-      "size": 52099527,
-      "sha256": "080fde1172ffd0a25eb8c7003d1715c033ca13fe86d90cf98ac5cb55459613f5",
-      "min_core": "A-v0.2.4.3",
-      "max_core": "A-v0.2.4.4",
+      "release": "A-v0.3.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.0/WoTQuartermaster.exe",
+      "size": 52121968,
+      "sha256": "c698b38fa7988232a5d6567ba74f6630d83fb420e6173867755fcc57afee20db",
+      "min_core": "A-v0.2.4.4",
+      "max_core": "A-v0.3.0",
       "player_schema": 1,
-      "notes": "Corrected reference planning and contextual collection."
+      "notes": "Garage foundation; Connector 0.1.9 for current configured stats."
+    },
+    "module:garage": {
+      "version": "0.1.0",
+      "asset": "garage.qmodule",
+      "release": "A-v0.3.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.0/garage.qmodule",
+      "size": 15963,
+      "sha256": "82aa8fccbd1623b14721ed0fe5c5dc5bb0af83cb5a5434f0d1584e12aec649ff",
+      "min_core": "A-v0.3.0",
+      "max_core": "A-v0.3.4",
+      "player_schema": 1,
+      "notes": "Overview, Modules, ownership, local images and stock/current comparison."
     }
   }
 }
