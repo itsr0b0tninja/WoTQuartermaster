@@ -53,6 +53,7 @@ class Window(QMainWindow,UpdatePage):
                 elif name=='Modules': self.modules_page(pl)
                 elif name=='Updates': self.updates_page(pl)
                 elif name in self.runtime.pages: pass
+                elif name=='Garage':pl.addWidget(label('Garage module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
         extensions=[name for name in self.runtime.pages if name not in self.pages]
         if extensions:

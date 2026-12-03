@@ -62,6 +62,7 @@ class GarageTests(unittest.TestCase):
     def test_duplicate_type_no_arbitrary_follow(self):
         self.db.write(self.a,self.db.revision(self.a),[('garage','inventory',[inventory(),inventory(8)],'verified'),('garage','selected',{'tank_id':1},'verified')])
         self.assertIsNone(self.g.snapshot()['selected'])
+        self.db.write(self.a,self.db.revision(self.a),[('garage','selected',{'tank_id':1,'inventory_id':99},'verified')]);self.assertIsNone(self.g.snapshot()['selected'])
         self.db.write(self.a,self.db.revision(self.a),[('garage','selected',{'tank_id':1,'inventory_id':8},'verified')]);self.assertEqual(self.g.snapshot()['selected'],8)
     def test_sold_vehicle_is_not_advised(self):
         self.db.write(self.a,self.db.revision(self.a),[('garage','inventory',[],'verified')]);self.assertEqual(self.g.snapshot()['vehicles'],[]);self.assertIsNone(self.g.detail(7,('eu','a')))
@@ -71,7 +72,7 @@ class GarageTests(unittest.TestCase):
         png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>2I5B',1,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\0\xff\0\0'))+chunk(b'IEND',b'')
         game=self.root.parent/'game';(game/'res'/'packages').mkdir(parents=True);(game/'WorldOfTanks.exe').touch();(game/'version.xml').write_text('<root><version>2.4.2.1</version></root>');Settings(self.root).update(game_path=str(game))
         path=game/'res'/'packages'/'gui-part1.pkg'
-        with zipfile.ZipFile(path,'w') as z:z.writestr('gui/maps/icons/vehicle/ussr_Test_Tank.png',png)
+        with zipfile.ZipFile(path,'w') as z:z.writestr('gui/maps/icons/vehicle/unique/normal_ussr-Test_Tank.png',png)
         result=Path(self.g.image('ussr:Test_Tank'));self.assertEqual(result.read_bytes(),png);path.unlink();self.assertEqual(self.g.image('ussr:Test_Tank'),str(result));self.assertIsNone(self.g.image('../outside'))
         (game/'version.xml').write_text('<root><version>2.4.2.2</version></root>');self.assertIsNone(self.g.image('ussr:Test_Tank'))
     def test_unknown_not_zero(self):

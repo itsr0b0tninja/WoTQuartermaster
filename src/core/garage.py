@@ -128,9 +128,10 @@ class GarageData:
             rows.append(dict(inventory_id=inv,tank_id=tank,name=row.get('name') or v.get('userName') or 'Vehicle '+str(tank),tier=row.get('tier'),nation=nation_label,nation_id=nation,vehicle_class=CLASSES.get(v.get('type'),'Unknown'),configuration=v,configuration_quality=configs.get('quality','missing') if v else 'missing',ownership_quality=inventory.get('quality','missing'),combat_xp=row.get('combat_xp'),performance=data,performance_revision=snap.get('performance_revisions',{}).get(str(inv),0),performance_quality=('saved / stale' if stale else perf.get('quality','unverified')) if data else 'missing'))
         selected=obj(selection.get('value'))
         chosen=selected.get('inventory_id')
-        if not any(v['inventory_id']==chosen and v['tank_id']==selected.get('tank_id') for v in rows):
+        if chosen is None:
             ids=[v['inventory_id'] for v in rows if v['tank_id']==selected.get('tank_id')]
             chosen=ids[0] if len(ids)==1 else None
+        elif not any(v['inventory_id']==chosen and v['tank_id']==selected.get('tank_id') for v in rows):chosen=None
         snap.update(vehicles=rows,selected=chosen if snap.get('live') and selection.get('quality')=='verified' else None,inventory_quality=inventory.get('quality','missing'),catalogue=self.catalogue.sha,reference_state=self.reconciler.status())
         return snap
     def native(self,category,identity):
@@ -157,7 +158,11 @@ class GarageData:
         row=next((v for v in snap['vehicles'] if v['inventory_id']==inventory_id),None)
         if row is None:return None
         with self.catalogue.lock:
-            return self._detail(snap,row,account)
+            result=self._detail(snap,row,account)
+        # Local asset decoding must not hold the catalogue maintenance lock.
+        v=row['configuration']
+        result['image']=self.image(v.get('name') or observed(result['identity'].get('name')),v.get('image_resource'))
+        return result
     def _detail(self,snap,row,account):
         v=row['configuration'];perf=row['performance'];tank=row['tank_id']
         base,bq=self.native('vehicles',tank);ctx,cq=self.native('vehicle_context',tank)
@@ -167,7 +172,8 @@ class GarageData:
         sm=obj(ctx.get('stock_modules'));turrets=seq(sm.get('turrets'));first=seq(turrets[0]) if turrets else []
         st=first[0] if len(first)>=2 else None;sg=first[1] if len(first)>=2 else None
         stockgun=context_module(ctx,'gun',sg,st)
-        stock_physics=obj(observed(obj(ctx.get('descriptor')).get('physics'))) or obj(ctx.get('stock_physics'))
+        stock_physics=obj(ctx.get('stock_physics'))
+        if observed(stock_physics.get('terrainResistance')) is None:stock_physics=obj(observed(obj(ctx.get('descriptor')).get('physics')))
         stock=normalized_params(ctx.get('stock_parameters'),stock_physics,observed(stockgun.get('maxAmmo')),stockgun.get('clip'),stockgun.get('turretYawLimits'))
         current=normalized_params(perf.get('parameters'),perf.get('physics'),v.get('ammo_capacity') if perf else None,perf.get('clip'),perf.get('yaw_limits'))
         modules=[];mounted=obj(v.get('modules'));ct=module_id(mounted.get('turret'))
@@ -183,7 +189,7 @@ class GarageData:
             stock_name=observed(obj(stock_item.get('identity')).get('userName')) or observed(sc.get('name'))
             modules.append(dict(role=role,label=label,stock_id=sid,stock_name=stock_name,mounted_id=mid,mounted_name=m.get('userName') or observed(cm.get('name')),characteristics=fields,quality=cq if cm else 'missing'))
         # Offline display is explicitly labelled even when saved values were verified at capture.
-        return dict(account=account,revision=snap.get('revision'),vehicle=row,identity=identity,reference_quality=cq,identity_quality=bq,statistics=comparisons(stock,current),modules=modules,stock_modules=sm,description=observed(identity.get('fullDescription')),image=self.image(v.get('name') or observed(identity.get('name')),v.get('image_resource')))
+        return dict(account=account,revision=snap.get('revision'),vehicle=row,identity=identity,reference_quality=cq,identity_quality=bq,statistics=comparisons(stock,current),modules=modules,stock_modules=sm,description=observed(identity.get('fullDescription')))
     def image(self,internal,resource=None):
         # Exact local native names only. No internet requests or game-file writes.
         if not isinstance(internal,str) or not re.fullmatch(r'[A-Za-z0-9_:-]{1,160}',internal):return None
@@ -197,7 +203,10 @@ class GarageData:
             stem=internal.replace(':','_').replace('-','_')
             paths=[]
             if isinstance(resource,str) and re.fullmatch(r'gui/maps/icons/vehicle/(?:unique/)?[A-Za-z0-9_-]+\.png',resource):paths.append(resource)
-            paths.extend(('gui/maps/icons/vehicle/'+stem+'.png','gui/maps/icons/vehicle/unique/normal_'+stem+'.png'))
+            # Native getItemIconName preserves internal hyphens and changes
+            # the nation separator to a hyphen; resource identifiers sanitize both.
+            exact=internal.replace(':','-')
+            paths.extend(('gui/maps/icons/vehicle/unique/normal_'+exact+'.png','gui/maps/icons/vehicle/'+stem+'.png','gui/maps/icons/vehicle/'+exact+'.png'))
             base=self.root/'cache'
             if base.is_symlink() or base.resolve().parent!=self.root.resolve():return None
             cache=base/'vehicle-images';cache.mkdir(parents=True,exist_ok=True)

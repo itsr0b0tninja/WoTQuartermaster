@@ -42,7 +42,7 @@ def fill(t,rows):
 class GaragePage(QWidget):
     def __init__(self,ctx):
         super().__init__();self.ctx=ctx;self.snapshot=None;self.detail=None;self.account=None;self.offline_account=None
-        self.inspected=None;self.epoch=0;self.snapshot_job=None;self.detail_job=None;self.next_snapshot=0;self.next_detail=0;self.detail_token=None;self.list_token=None
+        self.inspected=None;self.epoch=0;self.snapshot_job=None;self.detail_job=None;self.next_snapshot=0;self.next_detail=0;self.detail_token=None;self.list_token=None;self.account_token=None
         outer=QVBoxLayout(self);outer.setContentsMargins(0,0,0,0)
         self.note=label('Waiting for saved garage data…');outer.addWidget(self.note)
         self.account_box=QComboBox();self.account_box.hide();outer.addWidget(self.account_box);self.account_box.currentIndexChanged.connect(ctx.guard(self.choose_account))
@@ -72,7 +72,7 @@ class GaragePage(QWidget):
         self.epoch+=1;self.next_snapshot=0
         if account is not None and tuple(account)!=self.account:
             self.snapshot=None;self.account=None;self.offline_account=None;self.inspected=None;self.list_token=None
-            self.vehicles.clear();self.account_box.hide();self.clear_detail();self.note.setText('Refreshing account data…')
+            self.vehicles.clear();self.account_box.hide();self.account_token=None;self.clear_detail();self.note.setText('Refreshing account data…')
     def sync_follow(self):
         value=self.ctx.follow_vehicle();self.follow.blockSignals(True);self.follow.setChecked(value);self.follow.blockSignals(False);self.apply_selection()
     def follow_changed(self,value):
@@ -102,13 +102,16 @@ class GaragePage(QWidget):
             self.epoch+=1;self.account=a;self.inspected=None;self.clear_detail();self.list_token=None
         self.snapshot=s
         choices=[tuple(x) for x in s.get('accounts',[])]
-        self.account_box.blockSignals(True)
-        try:
-            self.account_box.clear();self.account_box.addItem('Choose a saved account',None)
-            for entry in choices:self.account_box.addItem(entry[0].upper()+' · '+entry[1][-8:],entry)
-            self.account_box.setCurrentIndex(choices.index(a)+1 if a in choices else 0)
-            self.account_box.setVisible(not s.get('live') and len(choices)>1)
-        finally:self.account_box.blockSignals(False)
+        account_token=(tuple(choices),a,bool(s.get('live')))
+        if account_token!=self.account_token:
+            self.account_token=account_token
+            self.account_box.blockSignals(True)
+            try:
+                self.account_box.clear();self.account_box.addItem('Choose a saved account',None)
+                for entry in choices:self.account_box.addItem(entry[0].upper()+' · '+entry[1][-8:],entry)
+                self.account_box.setCurrentIndex(choices.index(a)+1 if a in choices else 0)
+                self.account_box.setVisible(not s.get('live') and len(choices)>1)
+            finally:self.account_box.blockSignals(False)
         if s.get('live'):self.offline_account=None
         if a is None:self.note.setText('Choose a saved account.' if choices else 'Connect World of Tanks to collect your garage.')
         else:self.note.setText(f"{len(s.get('vehicles',[]))} owned vehicles · "+('Live account' if s.get('live') else 'Saved / offline account')+' · Ownership: '+s.get('inventory_quality','missing'))
@@ -151,7 +154,7 @@ class GaragePage(QWidget):
                 if epoch==self.epoch and inv==self.inspected and d and tuple(d.get('account') or ())==self.account:
                     self.render_detail(d);self.detail_token=token;self.next_detail=now+30
                 elif epoch==self.epoch and inv==self.inspected:
-                    self.detail_note.setText('Vehicle details not yet available.');self.next_detail=now+3
+                    self.detail_note.setText('Vehicle details not yet available.');self.detail_token=token;self.next_detail=now+3
             except CancelledError:pass
         if self.snapshot_job is None and now>=self.next_snapshot:
             try:self.snapshot_job=(self.ctx.data_task('snapshot','core_data_garage_snapshot',self.offline_account),self.epoch)
@@ -176,7 +179,8 @@ class GaragePage(QWidget):
         def stat(n,unit):return text(n)+(' '+unit if n is not None and unit else '')
         def change(n,unit):return ('+' if n>0 else '')+stat(n,unit) if n is not None else '—'
         fill(self.stats,[(r['group'],r['label'],stat(r['stock'],r['unit']),stat(r['current'],r['unit']),change(r['delta'],r['unit'])) for r in d['statistics']])
-        fill(self.modules,[(m['label'],m['stock_name'] or ('ID '+str(m['stock_id']) if m['stock_id'] else 'Unknown'),m['mounted_name'] or ('ID '+str(m['mounted_id']) if m['mounted_id'] else 'Unknown'),'; '.join(f"{k}: {text(x['stock'])} → {text(x['mounted'])}" for k,x in m['characteristics'].items()) or 'Unknown') for m in d['modules']])
+        fields={'level':'Tier','weight':'Weight (kg)','maxHealth':'Module HP','power':'Native engine power','maxAmmo':'Ammo capacity','clip':'Magazine','reloadTime':'Reload (s)','aimingTime':'Aim (s)','rotationSpeed':'Native traverse (rad/s)','distance':'Radio range','terrainResistance':'Terrain resistance','loadLimit':'Native load limit','maxLoad':'Native max load','maxWeight':'Native max weight'}
+        fill(self.modules,[(m['label'],m['stock_name'] or ('ID '+str(m['stock_id']) if m['stock_id'] else 'Unknown'),m['mounted_name'] or ('ID '+str(m['mounted_id']) if m['mounted_id'] else 'Unknown'),'; '.join(f"{fields.get(k,k)}: {text(x['stock'])} → {text(x['mounted'])}" for k,x in m['characteristics'].items()) or 'Unknown') for m in d['modules']])
 
 
 def register(ctx):
