@@ -25,10 +25,13 @@ def main(argv=None):
     try:
         if (root/'updates').exists() and not updater.startup_gate(root,args.update_health):return 0
     except Exception as e:
+        if args.smoke_test:raise
         QMessageBox.critical(None,'Update recovery required',str(e));return 2
     if (root/'.instance.lock').is_symlink():return 2
     lock=QLockFile(str(root/'.instance.lock'))
-    if not lock.tryLock(0): QMessageBox.information(None,'WoTQuartermaster','This installation is already running or cannot be locked.'); return 2
+    if not lock.tryLock(0):
+        if not args.smoke_test:QMessageBox.information(None,'WoTQuartermaster','This installation is already running or cannot be locked.')
+        return 2
     log=tasks=runtime=None; marker=root/'.running'; clean=False; result=1
     try:
         paths=Paths(root).prepare(); recovery_messages=[];progress=None
@@ -93,6 +96,7 @@ def main(argv=None):
         finally:sys.excepthook=previous_hook
     except Exception as e:
         if log:log.crash(e)
+        if args.smoke_test:raise
         if not args.update_health:QMessageBox.critical(None,'Quartermaster startup failed',str(e))
     finally:
         phase_started=time.monotonic()

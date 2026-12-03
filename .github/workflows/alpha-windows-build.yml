@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.2.4.4; repair entity classification and contextual native retrieval.
+# Approved A-v0.2.4.4; retry startup gate with diagnostic logging.
 on:
   workflow_dispatch:
   push:
@@ -69,8 +69,17 @@ jobs:
         run: |
           $root = Join-Path $env:RUNNER_TEMP "qm-compiled-$([guid]::NewGuid())"
           $proc = Start-Process -FilePath "$PWD/dist/WoTQuartermaster.exe" -ArgumentList @('--root', ('"' + $root + '"'), '--smoke-test') -PassThru
-          if (!$proc.WaitForExit(120000)) { Stop-Process -Id $proc.Id -Force; throw 'Executable startup timed out' }
-          if ($proc.ExitCode -ne 0) { throw "Executable smoke failed: $($proc.ExitCode)" }
+          if (!$proc.WaitForExit(120000)) {
+            if (Test-Path "$root/logs/quartermaster.log") { Get-Content "$root/logs/quartermaster.log" -Tail 100 }
+            else { Write-Output 'No application log created before startup timeout'; if (Test-Path $root) { Get-ChildItem -Recurse $root | Select-Object FullName,Length | Format-Table } }
+            Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'WoTQuartermaster.exe' } | Select-Object ProcessId,ParentProcessId,CommandLine | Format-List
+            Stop-Process -Id $proc.Id -Force
+            throw 'Executable startup timed out'
+          }
+          if ($proc.ExitCode -ne 0) {
+            if (Test-Path "$root/logs/quartermaster.log") { Get-Content "$root/logs/quartermaster.log" -Tail 100 }
+            throw "Executable smoke failed: $($proc.ExitCode)"
+          }
           if (!(Test-Path "$root/settings.ini") -or !(Test-Path "$root/database/player.sqlite3") -or (Test-Path "$root/.running")) { throw 'Compiled lifecycle failed' }
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Compiled navigation marker missing' }
           if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial compiled backup missing' }
