@@ -44,7 +44,7 @@ def quote_sum(rows,quantity,quote,quality):
     for row in rows:
         n=row.get(quantity);p=row.get(quote)
         if n==0:continue
-        if n is None or not p or not any(x>0 for x in p.values()) or row.get(quality)!='verified':
+        if n is None or not p or not any(x>0 for x in p.values()) or row.get(quality) not in ('verified','saved'):
             unknown+=1;continue
         valued+=1
         for k,v in p.items():
@@ -167,7 +167,7 @@ class InventoryData:
                 d=obj(obj(prices.get(cat)).get(str(mid)));item=obj(d.get('item'))
                 if identity(item.get('intCD'))!=mid:item={}
                 price_quality=details.get('quality','missing')
-                if not item or count(d.get('count'))!=quantity:price_quality='unverified'
+                if not item or count(d.get('count'))!=quantity or quality[cat]!='verified':price_quality='unverified'
                 if not s.get('live') and price_quality=='verified':price_quality='saved'
                 default=cat.replace('_',' ').title()+' '+str(mid)
                 name=item_name(item,linked[0]['name'] if linked else default)
@@ -178,10 +178,27 @@ class InventoryData:
                                  stock_quality=quality[cat],price_quality=price_quality,buy=money(item.get('buy')),default_buy=money(item.get('default_buy')),sell=money(item.get('sell')),vehicles=linked,reserve=reserve,image_resource=item.get('image_resource') or (linked[0].get('image_resource') if linked else None)))
         rows.sort(key=lambda r:(r['group'],r['name'].casefold(),str(r['id'])))
         totals=quote_sum(rows,'depot','sell','price_quality')
-        totals['complete']=not totals['unvalued_rows'] and all(q=='verified' for q in quality.values()) and bool(s.get('live'))
+        totals['complete']=not totals['unvalued_rows'] and all(q=='verified' for q in quality.values())
+        totals['saved']=not s.get('live')
         # Installed value is a reported-price subtotal, not a liquidation estimate.
         mounted_totals=quote_sum(rows,'mounted','sell','price_quality')
         mounted_totals['complete']=False
+        mounted_totals['saved']=not s.get('live')
+        by_key={(r['category'],r['id']):r for r in rows}
+        for v in vehicles.values():
+            v['replacement']={}
+            for cat,slots in v['slots'].items():
+                priced=[]
+                for slot in slots:
+                    if slot.get('id') is None:
+                        if slot['count'] is None:priced.append({'quantity':None})
+                        continue
+                    row=by_key.get((cat,slot['id']),{})
+                    priced.append(dict(quantity=slot['count'],buy=row.get('buy'),price_quality=row.get('price_quality')))
+                total=quote_sum(priced,'quantity','buy','price_quality')
+                total['complete']=not total['unvalued_rows'] and v['setup_available'] and configuration.get('quality')=='verified'
+                total['saved']=not s.get('live')
+                v['replacement'][cat]=total
         return dict(s,rows=rows,vehicles=vehicles if inventory_id is None else {inventory_id:vehicles[inventory_id]},stock_quality=quality,
                     configuration_quality=configuration.get('quality','missing'),observed=stock.get('observed'),
                     depot_value=totals,mounted_value=mounted_totals,reference_token=(self.catalogue.sha,repr(self.reconciler.status())))

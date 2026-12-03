@@ -50,9 +50,9 @@ def future_result(f):
 def row_key(r):return r['category'],r['id']
 def quality(s):
     return ('Live account' if s.get('live') else 'Saved / offline account')+' · Configuration: '+s.get('configuration_quality','missing')
-def subtotal(s,k):
-    value=s.get(k,{})
-    return money(value.get('currencies'))+' · '+str(value.get('unvalued_rows',0))+' unvalued item rows'+(' · incomplete' if not value.get('complete') else '')
+def value_text(value):
+    return money(value.get('currencies'))+' · '+str(value.get('unvalued_rows',0))+' unvalued item rows'+(' · incomplete' if not value.get('complete') else '')+(' · saved quote' if value.get('saved') else '')
+def subtotal(s,k):return value_text(s.get(k,{}))
 def details_text(row,ref=None):
     if not row:return 'Select an item to see its details.'
     d=ref or {};out=[d.get('name') or row['name'],'Native identity: '+str(row['id']),'Category: '+row['group'],
@@ -105,7 +105,7 @@ class Detail(QWidget):
             args=self.key[1]
             if not self.row.get('reference') or not isinstance(args[1],int):
                 self.ref={'quality':'No matched reference definition'};self.text.setPlainText(details_text(self.row,self.ref));return
-            try:self.job=(self.ctx.data_task('inventory_item_detail','core_data_inventory_reference',*args),self.key)
+            try:self.job=(self.ctx.data_task('inventory_item_'+format(id(self),'x'),'core_data_inventory_reference',*args),self.key)
             except (RuntimeError,Full):self.next_read=now+2
     def stop(self):
         if self.job:self.job[0].cancel()
@@ -208,7 +208,7 @@ class VehicleInventoryView(QWidget):
         if (a,vehicle)==(self.account,self.vehicle):return
         self.account,self.vehicle=a,vehicle;self.invalidate()
     def invalidate(self,*_):
-        self.epoch+=1;self.snapshot=None;self.fit=None;self.fit_token=None;self.next_read=0;self.selected=None;self.rows=[];self.token=None;self.candidates=[]
+        self.epoch+=1;self.snapshot=None;self.fit=None;self.fit_token=None;self.next_read=0;self.selected=None;self.rows=[];self.token=None;self.candidates=[];self.candidate_token=None
         for j in (self.job,self.fit_job):
             if j:j[0].cancel()
         fill(self.grid,[]);fill(self.available,[]);self.detail.set_row(None,None);self.summary.clear()
@@ -244,8 +244,8 @@ class VehicleInventoryView(QWidget):
         self.note.setText(quality(s)+' · '+str(v.get('name') or 'Vehicle')+(' · loadout unavailable' if not v.get('setup_available') else ''))
         if self.category=='SHELL':
             total=sum(r['count'] for r in self.rows if type(r['count']) is int);complete=all(type(r['count']) is int for r in self.rows) and v.get('setup_available') and s.get('configuration_quality')=='verified'
-            self.summary.setText('Reported loaded shells: '+display(total)+' / '+display(v.get('ammo_capacity'))+(' · incomplete observations' if not complete else ''))
-        else:self.summary.setText('Installed slots as reported. Item effects are reference definitions, not calculated active bonuses.')
+            self.summary.setText('Reported loaded shells: '+display(total)+' / '+display(v.get('ammo_capacity'))+(' · incomplete observations' if not complete else '')+'\nLoadout replacement: '+value_text(v.get('replacement',{}).get(self.category,{})))
+        else:self.summary.setText('Installed slots as reported. Item effects are reference definitions, not calculated active bonuses.\nReplacement quote: '+value_text(v.get('replacement',{}).get(self.category,{})))
         self.render_available();self.show_detail()
     def render_available(self):
         s=self.snapshot or {};fit=self.fit or {};mapping=fit.get('items',{})
@@ -266,7 +266,7 @@ class VehicleInventoryView(QWidget):
                 else:self.snapshot=None;self.rows=[];fill(self.grid,[]);fill(self.available,[]);self.detail.set_row(None,None);self.note.setText('Vehicle inventory unavailable or account changed')
             self.next_read=now+2
         if self.job is None and now>=self.next_read:
-            try:self.job=(self.ctx.data_task('inventory_vehicle','core_data_inventory_snapshot',self.account,self.vehicle),self.epoch)
+            try:self.job=(self.ctx.data_task('inventory_vehicle_'+self.category.lower(),'core_data_inventory_snapshot',self.account,self.vehicle),self.epoch)
             except (RuntimeError,Full):self.next_read=now+2
         if self.fit_job and self.fit_job[0].done():
             f,k=self.fit_job;self.fit_job=None;d=future_result(f)
@@ -276,7 +276,7 @@ class VehicleInventoryView(QWidget):
             k=(self.epoch,v.get('tank_id'),v.get('gun'),v.get('turret'),(self.snapshot or {}).get('reference_token'))
             if k!=self.fit_token:self.fit_token=k;self.fit=None;self.render_available()
             if self.fit_job is None and self.fit is None:
-                try:self.fit_job=(self.ctx.data_task('inventory_fit','core_data_inventory_fit',v['tank_id'],self.category,v.get('gun'),v.get('turret')),k)
+                try:self.fit_job=(self.ctx.data_task('inventory_fit_'+self.category.lower(),'core_data_inventory_fit',v['tank_id'],self.category,v.get('gun'),v.get('turret')),k)
                 except (RuntimeError,Full):pass
         self.detail.tick()
     def stop(self):

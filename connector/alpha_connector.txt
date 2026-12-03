@@ -433,18 +433,35 @@ def depot(items,p):
     return out
 
 
+def mounted_price_ids(items):
+    # Distinct native identities from actual owned configurations only.
+    # Not a shop-wide scan or additional account section.
+    result={name:set() for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER'.split()}
+    for inv in owned_ids(items):
+        v=items.getVehicle(inv)
+        for role,cat in (('chassis','CHASSIS'),('turret','TURRET'),('gun','GUN'),('engine','ENGINE'),('fuelTank','FUEL_TANK'),('radio','RADIO')):
+            item=getattr(v,role,None)
+            if item is not None:result[cat].add(item.intCD)
+        for field,cat in (('optDevices','OPTIONALDEVICE'),('shells','SHELL'),('consumables','EQUIPMENT'),('battleBoosters','BATTLE_BOOSTER')):
+            for item in getattr(v,field).installed:
+                if item is not None:result[cat].add(item.intCD)
+    return result
+
+
 def depot_details(items,p):
     from gui.shared.gui_items import GUI_ITEM_TYPE as T
     out = {}
-    # Enrich only actual stock, not every possible item in the shop.
+    mounted=p.get('mounted_price_ids',lambda:{k:sorted(v) for k,v in mounted_price_ids(items).items()}) or {}
+    # Enrich actual depot stock and mounted identities; no whole-shop scan.
     for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS'.split():
         def one():
             raw = inventory_stock(items,name)
             if raw is None:
                 raise Unavailable('Inventory category absent')
             rows = {}
-            for cd,count in raw.items():
-                if not isinstance(cd,integer_types) or not isinstance(count,integer_types) or count <= 0:
+            for cd in sorted(set(raw)|set(mounted.get(name,[]))):
+                count=raw.get(cd,0)
+                if not isinstance(cd,integer_types) or not isinstance(count,integer_types) or count<0 or (not count and cd not in mounted.get(name,[])):
                     continue
                 rows[cd] = {'count':count,'item':p.get(name+'.%s'%cd,lambda cd=cd:price_row(items.getItemByCD(cd),p,name+'.%s'%cd))}
             return rows
