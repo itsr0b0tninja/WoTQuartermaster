@@ -89,7 +89,7 @@ class Package:
         if not valid_id(mid) or not isinstance(name,str) or not 1 <= len(name) <= 80 or not name.isprintable():
             raise ValueError('Invalid module identity')
         version(data['version']); lo=version(data['min_core']); hi=version(data['max_core'])
-        if not lo <= version(core or MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1','A-v0.1.4','A-v0.1.4.1','A-v0.1.5','A-v0.2.0','A-v0.2.1','A-v0.2.1.1','A-v0.2.2','A-v0.2.2.1','A-v0.2.2.2','A-v0.2.3','A-v0.2.3.1','A-v0.2.3.2','A-v0.2.4','A-v0.2.4.1','A-v0.2.4.2','A-v0.2.4.3','A-v0.2.4.4','A-v0.3.0','A-v0.3.1','A-v0.3.2','A-v0.3.2.1') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
+        if not lo <= version(core or MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1','A-v0.1.4','A-v0.1.4.1','A-v0.1.5','A-v0.2.0','A-v0.2.1','A-v0.2.1.1','A-v0.2.2','A-v0.2.2.1','A-v0.2.2.2','A-v0.2.3','A-v0.2.3.1','A-v0.2.3.2','A-v0.2.4','A-v0.2.4.1','A-v0.2.4.2','A-v0.2.4.3','A-v0.2.4.4','A-v0.3.0','A-v0.3.1','A-v0.3.2','A-v0.3.2.1','A-v0.3.3') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
             raise ValueError('Incompatible core version')
         deps=data['dependencies']
         if not isinstance(deps,dict) or len(deps)>MAX_MODULES or any(not valid_id(k) for k in deps):
@@ -236,7 +236,7 @@ class Context:
     def optional_view(self,name):
         # A disabled or failed provider cannot disable the Garage host.
         self.runtime.require_main();self.runtime.require_active(self.package.id)
-        providers={'crew_vehicle_view':'crew','inventory_equipment_view':'inventory','inventory_ammunition_view':'inventory','inventory_consumables_view':'inventory'}
+        providers={'crew_vehicle_view':'crew','inventory_equipment_view':'inventory','inventory_ammunition_view':'inventory','inventory_consumables_view':'inventory','research_vehicle_view':'research'}
         if self.package.id!='garage' or name not in providers:raise ValueError('Unsupported optional view')
         provider=providers[name];pair=self.runtime.services.get(name)
         if not pair or pair[0]!=provider or not self.runtime.active(provider):return None
@@ -245,11 +245,14 @@ class Context:
     def data_task(self,key,service,*args,**kwargs):
         """Approved read-only data services run on the shared worker queue."""
         self.runtime.require_main();self.runtime.require_active(self.package.id)
-        if service not in ('core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference','core_data_inventory_snapshot','core_data_inventory_reference','core_data_inventory_fit'):raise ValueError('Unsupported worker data service')
+        if service not in ('core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference','core_data_inventory_snapshot','core_data_inventory_reference','core_data_inventory_fit','core_data_research_snapshot','core_data_research_path','core_data_research_image'):raise ValueError('Unsupported worker data service')
         import sqlite3
         def read(cancel):
             if cancel.is_set():return None
-            try:return self.runtime.data.read_service(service,*args,**kwargs) if self.runtime.data is not None else {'error':'Data unavailable'}
+            try:
+                if self.runtime.data is None:return {'error':'Data unavailable'}
+                if service in ('core_data_research_snapshot','core_data_research_path'):return self.runtime.data.read_service(service,*args,cancel=cancel,**kwargs)
+                return self.runtime.data.read_service(service,*args,**kwargs)
             except (ValueError,OSError,RuntimeError,sqlite3.Error) as exc:
                 self.debug('DATA_READ_UNAVAILABLE','Requested shared data unavailable: '+type(exc).__name__)
                 return {'error':'Data unavailable'}

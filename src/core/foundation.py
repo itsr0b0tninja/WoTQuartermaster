@@ -12,11 +12,11 @@ from concurrent.futures import Future
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 'A-v0.3.2.1'
-MODULE_CORE_VERSION = '0.3.2'
+VERSION = 'A-v0.3.3'
+MODULE_CORE_VERSION = '0.3.3'
 FOLDERS = ('modules', 'components', 'database', 'assets', 'cache', 'updates', 'backups', 'logs')
 DEFAULTS = dict(game_path='', remember_window='yes', maximized='no', geometry='',
-                always_on_top='no', auto_switch='yes', follow_vehicle='yes',
+                always_on_top='no', auto_switch='yes', follow_vehicle='yes', include_free_xp='no',
                 update_checks='yes', reference_auto='yes', third_party_modules='no', safe_modules='no', log_mode='Debug', theme='dark')
 BOOL_KEYS = {k for k, v in DEFAULTS.items() if v in ('yes', 'no')}
 MODES = ('Normal', 'Error', 'Debug', 'Trace')
