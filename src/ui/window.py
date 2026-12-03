@@ -269,14 +269,16 @@ class Window(QMainWindow,UpdatePage):
         status=rec['status']
         if rec.get('waiting'):
             connected=self.connector_state.get('state','').startswith('Connected')
-            status='Collecting missing game information' if connected else 'Open World of Tanks and enter the garage'
+            try:installed=self.connector.metadata();current_connector=bool(installed and installed.get('version')==CONNECTOR_VERSION)
+            except Exception:current_connector=False
+            status=('Close World of Tanks and install Connector '+CONNECTOR_VERSION+' in Data Manager > Connector') if not current_connector else 'Collecting missing game information' if connected else 'Open World of Tanks and enter the garage'
         msg='Database maintenance: '+status
         if 'files' in rec:
             msg+=f"\nFile changes processed: {rec['files']} files | {rec.get('changed_fields',0)} changed values"
             total=rec['requests'];done=total-rec['waiting']
             if total:msg+=f"\nGame information: {done} of {total} requests finished ({rec['observed']} successful, {rec['review']} incomplete)"
             if rec.get('waiting'):
-                msg+='\nKeep Quartermaster open. Collection pauses during battles.' if connected else '\nAction required: enter the garage with Quartermaster open.'
+                msg+='\nInstall the bundled Connector before resuming.' if not current_connector else '\nKeep Quartermaster open. Collection pauses during battles.' if connected else '\nAction required: enter the garage with Quartermaster open.'
             elif rec.get('review') or rec.get('pending_members'):
                 msg+='\nNo more requests running. Some required information could not be updated. See Debug log.'
             elif rec['status']=='Database up to date':msg+='\nNo action required.'
