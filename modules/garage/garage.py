@@ -1,4 +1,4 @@
-"""Alpha Garage 0.1.1. Owns presentation, not database writes or advice."""
+"""Alpha Garage 0.1.2. Owns presentation, not database writes or advice."""
 from concurrent.futures import CancelledError
 from queue import Full
 import time
@@ -89,15 +89,21 @@ class GaragePage(QWidget):
         self.tabs=QTabWidget();over=QWidget();o=QVBoxLayout(over);self.resources=label();o.addWidget(self.resources)
         self.stats=table(['Category','Statistic','Stock','Current','Change']);o.addWidget(self.stats,1);self.tabs.addTab(over,'Overview')
         self.modules=table(['Component','Stock','Installed','Characteristics (stock → installed)']);self.tabs.addTab(self.modules,'Modules')
+        self.crew_view=ctx.optional_view('crew_vehicle_view')
+        if isinstance(self.crew_view,QWidget):self.tabs.addTab(self.crew_view,'Crew')
+        else:self.crew_view=None
         r.addWidget(self.tabs,1);split.addWidget(right);split.setStretchFactor(1,1);split.setSizes([210,740]);outer.addWidget(split,1)
         self.vehicles.currentItemChanged.connect(ctx.guard(self.manual_pick));self.search.textChanged.connect(ctx.guard(self.render_list))
         for c in (self.nation,self.tier,self.kind,self.status,self.sort_by,self.sort_order):c.currentIndexChanged.connect(ctx.guard(self.render_list))
         self.timer=QTimer(self);self.timer.setInterval(75);self.timer.timeout.connect(ctx.guard(self.tick));self.timer.start()
+    def sync_crew(self):
+        if self.crew_view is not None:self.crew_view.set_vehicle(self.account,self.inspected)
     def clear_detail(self):
         self.detail=None;self.detail_token=None;self.title.setText('Select a vehicle');self.description.clear();self.resources.clear();self.detail_note.clear();self.image.clear();self.image.setText('Vehicle image unavailable');fill(self.stats,[]);fill(self.modules,[])
     def context_changed(self,account=None):
         # In-flight results from an old account cannot repaint the page.
         self.epoch+=1;self.next_snapshot=0;self.detail_cache.clear();self.cancel_obsolete(all_jobs=True)
+        if self.crew_view is not None:self.crew_view.set_vehicle(None,None)
         if account is not None and tuple(account)!=self.account:
             self.snapshot=None;self.account=None;self.offline_account=None;self.inspected=None;self.list_token=None
             self.vehicles.clear();self.account_box.hide();self.account_token=None;self.clear_detail();self.note.setText('Refreshing account data…')
@@ -110,7 +116,7 @@ class GaragePage(QWidget):
         self.ctx.follow_vehicle(bool(value));self.apply_selection()
     def choose_account(self,*_):
         a=self.account_box.currentData();self.offline_account=tuple(a) if a else None
-        self.epoch+=1;self.detail_cache.clear();self.cancel_obsolete(all_jobs=True);self.snapshot=None;self.account=None;self.inspected=None;self.list_token=None;self.vehicles.clear();self.clear_detail();self.next_snapshot=0
+        self.epoch+=1;self.detail_cache.clear();self.cancel_obsolete(all_jobs=True);self.snapshot=None;self.account=None;self.inspected=None;self.list_token=None;self.vehicles.clear();self.clear_detail();self.next_snapshot=0;self.sync_crew()
     def manual_pick(self,current,previous):
         if current is None:return
         inv=current.data(Qt.ItemDataRole.UserRole)
@@ -124,6 +130,7 @@ class GaragePage(QWidget):
                 self.show_header(row)
                 self.detail_note.setText('Loading vehicle details…')
                 self.request_detail()
+            self.sync_crew()
     def selected_row(self):
         return next((v for v in (self.snapshot or {}).get('vehicles',[]) if v['inventory_id']==self.inspected),None)
     def token_for(self,row):
@@ -170,7 +177,7 @@ class GaragePage(QWidget):
         if self.follow.isChecked() and s.get('live'):
             self.select(s.get('selected') if s.get('selected') in ids else None)
         elif self.inspected not in ids:self.select(ids[0] if len(ids)==1 else None)
-        self.render_list()
+        self.render_list();self.sync_crew()
     def accept_snapshot(self,s):
         if not isinstance(s,dict) or s.get('error'):
             self.note.setText('Garage data unavailable. Existing database retained.');return
