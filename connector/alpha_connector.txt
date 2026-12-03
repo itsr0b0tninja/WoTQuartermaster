@@ -1136,7 +1136,7 @@ def native_module(obj,cat,p,path):
     row=project(obj,MODULE_FIELDS[cat]+' unlocksDescrs',p,path)
     if cat in ('chassis','turrets'):
         key=path+'.materials'
-        materials=p.get(key,lambda:{name_text(k):extra_value(v._asdict()) for k,v in obj.materials.items()})
+        materials=p.get(key,lambda:{name_text(k):{'armor':extra_value(v.armor)} for k,v in obj.materials.items()})
         row['materials']={'value':materials,'status':'unavailable' if key in p.errors else 'observed'}
     if cat=='turrets':
         row.update(project(obj,'primaryArmor',p,path))

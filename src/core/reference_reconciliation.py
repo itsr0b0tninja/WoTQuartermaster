@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 from .qmpack import canonical,digest
-from .reference_fields import classify,records,NATIONS,parsed,number,kids,typed,integer,native_entity_candidate
+from .reference_fields import classify,records,NATIONS,FIELDS,parsed,number,kids,typed,integer,native_entity_candidate
 from . import reference_apply as active_data
 from .backups import unsafe
 from .foundation import atomic_text,game_candidate
@@ -177,6 +177,7 @@ class Reconciler:
                 from collections import defaultdict
                 links=defaultdict(set)
                 affected=set(changed)|{x['id'] for _,x in changes['removed']}
+                context_links=self.context_links(pack,gate,affected)
                 for l in source_dicts(pack,'identity_links',gate) if affected else ():
                     if l['file_record'] in affected:links[l['file_record']].add((l['category'],l['identity']))
                 # Reuse the exact invariant equivalences in the existing database.
@@ -209,6 +210,14 @@ class Reconciler:
                 for rid,values in changed.items():
                     gate.check()
                     for member,fid,field,old,new in values:
+                        rec=known.get(rid,{})
+                        normalized=field[6:] if field.startswith('local/') else field
+                        if rec.get('owner') and normalized in FIELDS.get(rec.get('category'),{}) and normalized not in presentation:
+                            routes=context_links.get(rid,())
+                            if routes:
+                                for vid,cat,ident,ctx in routes:
+                                    self.add(db,member,{'category':'vehicle_context','identity':vid},'context:'+dump([cat,ident,ctx,normalized]))
+                                continue
                         for cat,ident in links[rid]:
                             if cat not in ITEMS|{'maps','crew_perks','vehicle_context'}:continue
                             if field in ('price','base_price') and cat in ITEMS:
@@ -326,7 +335,7 @@ class Reconciler:
             if not obs:continue
             identity=symbols[f['identity']];field=symbols[f['field']]
             # An observed replacement must also carry its actual status.
-            mapped=dict(f,observed_status_id=observed_id)
+            mapped=dict(f,observed_status_id=observed_id,context_label=symbols.get(f['context']))
             db.executemany('INSERT OR IGNORE INTO task_observations VALUES(?,?,?,?,?,?,?,?)',
                 [(k,f['id'],rowcat,cat,identity,accessor,field,dump(mapped)) for k,rowcat,cat,accessor in obs])
             count+=len(obs)
@@ -374,6 +383,7 @@ class Reconciler:
             if fid in conflicts:
                 errors.append('Conflicting observed values for '+accessor);continue
             observed_status=fact.pop('observed_status_id',None)
+            fact.pop('context_label',None)
             if active_data.update_fact(db,pack,fact,v,self.historical_value,observed_status):count+=1
         return count,errors
 
@@ -390,11 +400,33 @@ class Reconciler:
             return isinstance(v,dict) and v.get('status')=='observed' and 'value' in v and v['value'] is None
         return False
 
+    def context_links(self,pack,gate,record_ids):
+        # Reuse Collector links to the precise native row and context.
+        if not record_ids:return {}
+        headers={r['id']:str(r['identity']) for r in source_dicts(pack,'native_row_headers',gate) if r['category']=='vehicle_context'}
+        from collections import defaultdict
+        out=defaultdict(set)
+        for link in source_dicts(pack,'identity_links',gate):
+            rid=link['file_record'];ctx=link.get('context')
+            if rid in record_ids and link['native_row'] in headers and ctx and link['category'] in ('guns','turrets','chassis','engines','radios','ammunition'):
+                out[rid].add((headers[link['native_row']],link['category'],str(link['identity']),ctx))
+        return out
+
     def repair_plan(self,db,pack,gate):
         """Upgrade the existing compact database in place. Preserve applied values,
         successful requests, file evidence and account data; repair only the plan."""
         removed=0;retried=0
         with db:
+            pending_context=set()
+            ids={r[0] for r in db.execute("SELECT DISTINCT record_id FROM field_changes WHERE record_id>=0")}
+            records_by_id={r['id']:r for r in source_dicts(pack,'file_records',gate) if r['id'] in ids and r.get('owner')} if ids else {}
+            routes=self.context_links(pack,gate,set(records_by_id))
+            context_fields={}
+            for member,rid,field in db.execute('SELECT DISTINCT member,record_id,field FROM field_changes'):
+                rec=records_by_id.get(rid);norm=field[6:] if field.startswith('local/') else field
+                if not rec or norm not in FIELDS.get(rec['category'],{}) or norm in ('level','price','base_price'):continue
+                for vid,cat,ident,ctx in routes.get(rid,()):
+                    context_fields.setdefault((member,cat,ident,norm),set()).add((vid,cat,ident,ctx))
             for k,raw,status in db.execute('SELECT key,request,status FROM tasks').fetchall():
                 gate.check()
                 task=json.loads(raw)
@@ -409,11 +441,29 @@ class Reconciler:
                         db.execute('DELETE FROM task_observations WHERE task=?',(k,))
                         db.execute('DELETE FROM tasks WHERE key=?',(k,));removed+=1
                         continue
+                if task['category'] in ('guns','turrets','chassis','engines','radios','ammunition') and status in ('partial','unavailable','rejected'):
+                    for member,field in needs:
+                        norm=field[6:] if field.startswith('local/') else field
+                        contextual=context_fields.get((member,task['category'],task['identity'],norm),())
+                        for vid,cat,ident,ctx in contextual:
+                            nk=self.add(db,member,{'category':'vehicle_context','identity':vid},'context:'+dump([cat,ident,ctx,norm]))
+                            pending_context.add(nk)
+                        if contextual:db.execute('DELETE FROM task_needs WHERE task=? AND member=? AND field=?',(k,member,field))
                 # local/* is raw provenance retained by the Collector; never
                 # request it as a literal shared native descriptor attribute.
                 db.execute("DELETE FROM task_needs WHERE task=? AND field LIKE 'local/%'",(k,))
+                if task['category']!='resolve' and status in ('partial','unavailable','rejected') and needs:
+                    db.execute('DELETE FROM dependencies WHERE task=? AND NOT EXISTS(SELECT 1 FROM task_needs n WHERE n.task=dependencies.task AND n.member=dependencies.member)',(k,))
+                    if not db.execute('SELECT 1 FROM dependencies WHERE task=?',(k,)).fetchone():
+                        db.execute('DELETE FROM task_observations WHERE task=?',(k,))
+                        db.execute('DELETE FROM tasks WHERE key=?',(k,));removed+=1
+                        continue
                 if status in ('partial','unavailable','rejected'):
                     db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE key=?",(k,));retried+=1
+            for k in pending_context:
+                db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE key=?",(k,))
+                db.execute('DELETE FROM task_observations WHERE task=?',(k,))
+            if pending_context:self.map_observations(db,pack,gate)
             db.execute('DELETE FROM exchange')
             db.execute("UPDATE meta SET value=? WHERE key='schema'",(str(SCHEMA),))
             gate.check(force=True)
@@ -437,6 +487,16 @@ class Reconciler:
                 if not isinstance(edges,list):missing.append('research edges unavailable')
                 elif any(isinstance(e,dict) and e.get('status') not in (None,'observed_tuple') for e in edges):
                     missing.append('research edges contain unresolved targets/costs')
+            for field in sorted(fields):
+                if not field.startswith('context:'):continue
+                mc,mid,context,mf=json.loads(field[8:])
+                candidates=[accessor for _,rc,c,i,accessor,f,raw in mappings if rc=='vehicle_context' and c==mc and i==mid and f==mf and json.loads(raw).get('context_label')==context]
+                valid=False
+                for accessor in candidates:
+                    if seen(ctx,accessor,mc,mid):valid=True;break
+                    prop={('ammunition','damage/armor'):'armorDamage',('ammunition','damage/devices'):'deviceDamage',('chassis','armor'):'materials',('turrets','armor'):'materials'}.get((mc,mf))
+                    if prop and seen(ctx,accessor.rsplit('.',1)[0]+'.'+prop,mc,mid):valid=True;break
+                if not valid:missing.append(context+'/'+mf+': required contextual observation unavailable' if candidates else context+'/'+mf+': no proven native accessor')
             return missing
         doc=docs[cat]
         for field in sorted(fields):

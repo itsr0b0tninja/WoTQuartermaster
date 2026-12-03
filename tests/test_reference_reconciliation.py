@@ -173,6 +173,8 @@ class ReconciliationTests(unittest.TestCase):
         self.assertTrue(native_entity_candidate(base+'item_defs/vehicles/usa/components/shells.xml','ammunition','Shell','/root/Shell[0]',10,'component_entry'))
         observed=lambda v:dict(value=v,status='observed')
         self.assertTrue(self.r.reader_field_seen({'descriptor':{'turretYawLimits':observed(None)}},'guns','turretYawLimits'))
+        self.assertIsNone(active_data.native_accessor({'descriptor':{'turretYawLimits':observed(None)}},'item.descriptor.turretYawLimits','guns','12'))
+        self.assertIsNone(active_data.merge({'descriptor':{'turretYawLimits':observed([-1,1])}},{'descriptor':{'turretYawLimits':observed(None)}})['descriptor']['turretYawLimits']['value'])
         self.assertFalse(self.r.reader_field_seen({'descriptor':{'turretYawLimits':dict(value=None,status='unavailable')}},'guns','turretYawLimits'))
         self.assertTrue(self.r.reader_field_seen({'descriptor':{'armorDamage':observed([40,40])}},'ammunition','damage/armor'))
         self.assertTrue(self.r.reader_field_seen({'descriptor':{'materials':observed({'1':{'armor':25}})}},'turrets','armor'))

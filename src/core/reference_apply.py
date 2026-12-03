@@ -182,6 +182,7 @@ def merge(old,new):
             if k in ('base_buy','base_sell') and isinstance(v,dict):
                 # The observed currency breakdown is a complete value.
                 out[k]=v
+            elif k=='turretYawLimits' and isinstance(v,dict) and v.get('status')=='observed' and 'value' in v and v['value'] is None:out[k]=v
             elif v is not None:out[k]=merge(out.get(k),v)
         return out
     if isinstance(new,list) and isinstance(old,list) and len(new)==len(old):
@@ -287,7 +288,9 @@ def native_accessor(doc,accessor,category,identity):
            'tankmen.ROLES_BY_SKILLS.get(name)':'roles','skill.params':'params','skill.kpi':'kpi','supplemental_perk(name)':'presentation'}
     if accessor in fixed:return observed(doc.get(fixed[accessor]))
     if accessor.startswith('item.descriptor.'):
-        return observed((doc.get('descriptor') or {}).get(accessor[len('item.descriptor.'):]))
+        field=accessor[len('item.descriptor.'):];v=(doc.get('descriptor') or {}).get(field)
+        if field=='turretYawLimits' and isinstance(v,dict) and v.get('status')=='observed' and 'value' in v and v['value'] is None:return None
+        return observed(v)
     if accessor.startswith('item.'):
         k=accessor[len('item.'):]
         x=observed((doc.get('identity') or {}).get(k))
@@ -315,7 +318,9 @@ def native_accessor(doc,accessor,category,identity):
             if str(s.get('shell_id'))!=str(identity):return MISSING
             return observed(s['shot'].get(shot[2]))
         if str(observed(obj.get('compactDescr')))!=str(identity):return MISSING
-        return observed(obj.get(field))
+        v=obj.get(field)
+        if field=='turretYawLimits' and isinstance(v,dict) and v.get('status')=='observed' and 'value' in v and v['value'] is None:return None
+        return observed(v)
     except (TypeError,KeyError,IndexError,AttributeError):return MISSING
 
 
@@ -432,7 +437,7 @@ def compare_files(db,pack,gate,members,decoded,rows,definition_at,records,classi
                 # different owner string; do not duplicate a matched path.
                 rid=new_id(db,'file_records');r=dict(__original_rowid__=rid,id=rid,category=ec,nation=en,name=name,local_id=lid,owner=owner,context=role,source_id=sid,path=path,status='local_definition')
                 put(db,pack,'file_records',r);add_indices(db,'file_records',r);rec_by_id[rid]=r;counts['added_records']+=1
-                if role in ('vehicle_definition','national_list_entry','shared_definition','component_entry','definition_entry'):new_entities.append((member,r))
+                if role in ('vehicle_definition','national_list_entry','shared_definition','component_entry','component_id_entry','definition_entry') or (ec=='maps' and role=='document'):new_entities.append((member,r))
             rid=r['id']
             oldpaths=existing_fields[rid]
             price=fs.get('price')
