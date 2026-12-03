@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.3.2 Inventory; verify full release before advertising.
+# Approved A-v0.3.2 Inventory; retry with current-core cleanup test fixture.
 on:
   workflow_dispatch:
   push:
