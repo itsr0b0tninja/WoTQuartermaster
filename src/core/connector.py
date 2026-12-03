@@ -10,8 +10,8 @@ from .backups import unsafe
 from . import updater
 from .battle_inbox import BattleInbox
 
-VERSION='0.1.9'
-SUPPORTED_VERSIONS={'0.1.5','0.1.6','0.1.7','0.1.8',VERSION}
+VERSION='0.1.10'
+SUPPORTED_VERSIONS={'0.1.5','0.1.6','0.1.7','0.1.8','0.1.9',VERSION}
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')

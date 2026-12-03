@@ -275,6 +275,7 @@ class DataServices:
         # No arbitrary SQL or caller-selected account. Absent data stays absent.
         if name=='core_data_inventory_snapshot':return self.inventory.snapshot(*args,**kw)
         if name=='core_data_inventory_reference':return self.inventory.reference(*args,**kw)
+        if name=='core_data_inventory_fit':return self.inventory.fit(*args,**kw)
         if name=='core_data_crew_snapshot':return self.crew.snapshot(*args,**kw)
         if name=='core_data_crew_reference':return self.crew.reference(*args,**kw)
         if name=='core_data_garage_snapshot':return self.garage.snapshot(*args,**kw)

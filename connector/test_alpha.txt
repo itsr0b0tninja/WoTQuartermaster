@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.9' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.10' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -97,6 +97,23 @@ try:
     assert r['status']=='partial' and r['data']['LOOT_BOX_status']=='error'
 finally:m.inventory_stock=original
 print('CONNECTOR_HOTFIX_OK')
+
+# Native personal reserves and battle directives are separate namespaces.
+class Synced(object):
+    def isSynced(self):return True
+reserve_items=X();reserve_items.goodies=Synced();reserve_items.shop=Synced()
+definition=X();definition.resource=(1,50);definition.target=1
+v=X();v.count=3;v.state=0;v.finishTime=0
+reserve_items.shop.boosters={10:definition};reserve_items.goodies.goodies={10:v,11:v}
+reserve=m.reserve_stock(reserve_items)
+assert reserve['stock']=={10:3} and set(reserve['details'])=={10}
+reserve_items.shop.isSynced=lambda:False
+assert m.reserve_stock(reserve_items) is None
+reserve_items.shop.isSynced=lambda:True
+v.count=-1
+try:m.reserve_stock(reserve_items);raise AssertionError('Invalid reserve accepted')
+except ValueError:pass
+print('CONNECTOR_INVENTORY_RESERVES_OK')
 
 # Native results are scoped to the personal avatar identity, never current
 # selection or a preceding account. Do not export opponent identities/chat.

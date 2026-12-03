@@ -87,7 +87,7 @@ def slot_rows(v,field,cat):
         slot=obj(item).get('slot_index')
         if mid is None or n is None or type(slot) is not int or slot!=index:
             valid=False;result.append(dict(slot=index,category=cat,id=None,count=None,status='Unavailable'));continue
-        result.append(dict(slot=index,category=cat,id=mid,count=n,name=item_name(item,'Item '+str(mid)),status='Reported'))
+        result.append(dict(slot=index,category=cat,id=mid,count=n,name=item_name(item,'Item '+str(mid)),status='Reported',image_resource=obj(item).get('image_resource')))
     return result,valid
 
 class InventoryData:
@@ -146,7 +146,7 @@ class InventoryData:
                 for r in rows:
                     mid=r.get('id')
                     if mid is None:continue
-                    mounted.setdefault((cat,mid),[]).append(dict(vehicle_id=inv,vehicle=tank.get('name') or str(tank['tank_id']),slot=r['slot'],count=r['count'],name=r['name']))
+                    mounted.setdefault((cat,mid),[]).append(dict(vehicle_id=inv,vehicle=tank.get('name') or str(tank['tank_id']),slot=r['slot'],count=r['count'],name=r['name'],image_resource=r.get('image_resource')))
             vehicles[inv]=dict(id=inv,tank_id=tank['tank_id'],name=tank.get('name'),ammo_capacity=count(v.get('ammo_capacity')),slots=slots,setup_available=bool(v),
                                gun=obj(obj(v.get('modules')).get('gun')).get('intCD'),turret=obj(obj(v.get('modules')).get('turret')).get('intCD'))
         # If the directive subset was unavailable, a mounted directive's exact
@@ -175,7 +175,7 @@ class InventoryData:
                 if reserve:name='Personal reserve '+str(mid)
                 rows.append(dict(category=cat,group=group,reference=reference,id=mid,name=name,depot=quantity,mounted=installed,
                                  mounted_complete=complete[cat],total=quantity+installed if quantity is not None and installed is not None and complete[cat] and quality[cat]=='verified' else None,
-                                 stock_quality=quality[cat],price_quality=price_quality,buy=money(item.get('buy')),default_buy=money(item.get('default_buy')),sell=money(item.get('sell')),vehicles=linked,reserve=reserve))
+                                 stock_quality=quality[cat],price_quality=price_quality,buy=money(item.get('buy')),default_buy=money(item.get('default_buy')),sell=money(item.get('sell')),vehicles=linked,reserve=reserve,image_resource=item.get('image_resource') or (linked[0].get('image_resource') if linked else None)))
         rows.sort(key=lambda r:(r['group'],r['name'].casefold(),str(r['id'])))
         totals=quote_sum(rows,'depot','sell','price_quality')
         totals['complete']=not totals['unvalued_rows'] and all(q=='verified' for q in quality.values()) and bool(s.get('live'))
@@ -186,7 +186,7 @@ class InventoryData:
                     configuration_quality=configuration.get('quality','missing'),observed=stock.get('observed'),
                     depot_value=totals,mounted_value=mounted_totals,reference_token=(self.catalogue.sha,repr(self.reconciler.status())))
 
-    def reference(self,category,mid,tank=None,gun=None,turret=None):
+    def reference(self,category,mid,tank=None,gun=None,turret=None,image_resource=None):
         if category not in CATEGORIES or not positive(mid):return {'quality':'unavailable'}
         cat=CATEGORIES[category][1]
         if not cat:return {'quality':'unavailable'}
@@ -217,4 +217,22 @@ class InventoryData:
                         result['shot']={k:observed(v) for k,v in obj(shots[0].get('shot')).items() if observed(v) is not None}
                         result['context_shell']={k:observed(v) for k,v in obj(shots[0].get('shell')).items() if observed(v) is not None}
                         result['context_quality']=cq
-            return result
+        result['image']=self.garage.local_image([image_resource],'inventory-images',str(mid)+'\0'+image_resource) if isinstance(image_resource,str) and re.fullmatch(r'gui/maps/icons/(?:artefact|shell|optionalDevice|equipment|battleBooster)/[A-Za-z0-9_/-]+\.png',image_resource) else None
+        return result
+
+    def fit(self,tank,category):
+        if not positive(tank) or category not in ('OPTIONALDEVICE','EQUIPMENT'):raise ValueError('Invalid fitting request')
+        # Existing compact fit profiles are historical native stock-vehicle
+        # observations. Never describe them as verified current configuration.
+        with self.catalogue.lock:
+            profiles=self.reconciler.source('fit_vehicle_profiles',tank,2) or []
+            if len(profiles)!=1:return {'quality':'unavailable','items':{}}
+            pid=profiles[0].get('profile_id')
+            if not positive(pid):return {'quality':'unavailable','items':{}}
+            rows=self.reconciler.source('fit_profile_entries',pid,1000) or []
+            if len(rows)>=1000:return {'quality':'unavailable','items':{}}
+            items={}
+            for r in rows:
+                if r.get('category')==CATEGORIES[category][1] and positive(r.get('item_id')) and type(r.get('slot')) is int and r.get('allowed') in (0,1):
+                    items.setdefault(r['item_id'],[]).append(dict(slot=r['slot'],allowed=bool(r['allowed']),reason=r.get('reason')))
+            return dict(quality='historical_stock_observation',items=items)

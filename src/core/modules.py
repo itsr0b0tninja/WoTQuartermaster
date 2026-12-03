@@ -245,7 +245,7 @@ class Context:
     def data_task(self,key,service,*args,**kwargs):
         """Approved read-only data services run on the shared worker queue."""
         self.runtime.require_main();self.runtime.require_active(self.package.id)
-        if service not in ('core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference','core_data_inventory_snapshot','core_data_inventory_reference'):raise ValueError('Unsupported worker data service')
+        if service not in ('core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference','core_data_inventory_snapshot','core_data_inventory_reference','core_data_inventory_fit'):raise ValueError('Unsupported worker data service')
         import sqlite3
         def read(cancel):
             if cancel.is_set():return None

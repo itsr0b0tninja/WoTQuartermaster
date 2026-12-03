@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.9'
+VERSION = '0.1.10'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -247,7 +247,20 @@ class Probe(object):
 def item_row(item, p, path):
     if item is None:
         return None
-    return p.attrs(item, 'intCD userName itemTypeID', path)
+    row=p.attrs(item, 'intCD userName itemTypeID', path)
+    # Optional presentation only. Do not invalidate account collection because
+    # an item has no local PNG or uses an engine-specific resource handle.
+    try:
+        typ=item.itemTypeName
+        if typ in ('optionalDevice','shell','equipment','battleBooster'):
+            icon=item.getBonusIcon('small') if typ=='optionalDevice' else item.icon
+            if isinstance(icon,(text_type,bytes)):
+                icon=name_text(icon)
+                if icon.startswith('../maps/icons/'):icon='gui/'+icon[3:]
+                if re.match(r'^gui/maps/icons/(?:artefact|shell|optionalDevice|equipment|battleBooster)/[A-Za-z0-9_/-]+\.png$',icon):
+                    row['image_resource']=icon
+    except Exception:pass
+    return row
 
 
 def skill_row(skill, p, path):
@@ -367,6 +380,26 @@ def inventory_stock(items,name):
     return items.inventory.getItems(getattr(T,name))
 
 
+def reserve_stock(items):
+    # GoodiesRequester owns account counts; ShopRequester.boosters filters
+    # GOODIE_VARIETY.BOOSTER. Do not confuse these with tank battle directives.
+    goodies=getattr(items,'goodies',None);shop=getattr(items,'shop',None)
+    if goodies is None or shop is None or not goodies.isSynced() or not shop.isSynced():return None
+    definitions=shop.boosters;owned=goodies.goodies
+    if not isinstance(definitions,dict) or not isinstance(owned,dict):raise Unavailable('Reserve data unavailable')
+    if not definitions:return None
+    stock={};details={}
+    for key,v in owned.items():
+        if key not in definitions:continue
+        n=v.count
+        if not isinstance(n,integer_types) or isinstance(n,bool) or n<0:raise ValueError('Invalid reserve quantity')
+        if not n:continue
+        d=definitions[key];stock[key]=n
+        details[key]={'resource':plain(getattr(d,'resource',None)),'target':plain(getattr(d,'target',None)),
+                      'state':plain(getattr(v,'state',None)),'finish_time':plain(getattr(v,'finishTime',None))}
+    return {'stock':stock,'details':details}
+
+
 def depot(items,p):
     from gui.shared.gui_items import GUI_ITEM_TYPE as T
     from constants import CustomizationInvData
@@ -394,6 +427,9 @@ def depot(items,p):
     raw=p.get('LOOT_BOX',boxes)
     out['LOOT_BOX']=raw
     out['LOOT_BOX_status']='error' if 'LOOT_BOX' in p.errors else ('unavailable' if raw is None else 'ok')
+    reserves=p.get('personal_reserves',lambda:reserve_stock(items))
+    out['PERSONAL_RESERVE']=reserves['stock'] if reserves is not None else None
+    out['personal_reserve_details']=reserves['details'] if reserves is not None else None
     return out
 
 
