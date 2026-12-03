@@ -93,6 +93,10 @@ def main():
         assert u.read_json(root/'updates'/'previous.json')['token']==token
         u.verify(tx/'old'/u.EXE,u.fingerprint(old_exe))
         print('COMPILED_CORE_UPGRADE_OK')
+    except Exception:
+        for evidence in (tx/'state.json',tx/'healthy.json',root/'updates'/'history.json',root/'logs'/'quartermaster.log'):
+            if evidence.is_file():print(str(evidence),evidence.read_text(encoding='utf-8',errors='replace')[-20000:])
+        raise
     finally:
         script="$r = '"+str(root).replace("'","''")+"'; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($r,[System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
         subprocess.run(['powershell','-NoProfile','-Command',script],timeout=30,check=False)

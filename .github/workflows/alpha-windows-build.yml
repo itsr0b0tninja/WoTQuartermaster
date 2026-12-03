@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.3.1 Crew; retry with retained bundled Example compatibility.
+# Approved A-v0.3.1 Crew; package dynamic HTML dependency and retain upgrade diagnostics.
 on:
   workflow_dispatch:
   push:
@@ -68,7 +68,7 @@ jobs:
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Source navigation marker missing' }
           if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial source backup missing' }
       - name: Compile portable executable
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster --add-data "connector/wot_companion_connector.wotmod;connector" alpha_main.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster --hidden-import html --add-data "connector/wot_companion_connector.wotmod;connector" alpha_main.py
       - name: Package independent official Garage module
         shell: pwsh
         run: |
