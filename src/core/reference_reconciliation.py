@@ -417,6 +417,7 @@ class Reconciler:
     def response_errors(self,data):
         out=[]
         if not isinstance(data,dict):return out
+        if data.get('research_error'):out.append('research: '+str(data['research_error']))
         for section,doc in [('record',data),('catalogue',data.get('catalogue')),('context',data.get('context'))]:
             if not isinstance(doc,dict):continue
             errors=doc.get('field_errors')
@@ -469,17 +470,18 @@ class Reconciler:
                 else:
                     mappings=self.observation_rows(db,k)
                     missing=self.required_missing(task,data,fields,mappings)
+                    quality='native_partial' if missing else 'native_reconciled'
                     # A per-item savepoint protects the other valid replies
                     # when one native document has an ambiguous/missing map.
                     db.execute('SAVEPOINT apply_native')
                     try:
                         if cat=='vehicle_context':
-                            active_data.patch_document(db,pack,'vehicles',ident,data['catalogue'],'native_reconciled',self.baseline_document,self.historical_value)
-                            active_data.patch_document(db,pack,'vehicle_context',ident,data['context'],'native_reconciled',self.baseline_document,self.historical_value)
+                            active_data.patch_document(db,pack,'vehicles',ident,data['catalogue'],quality,self.baseline_document,self.historical_value)
+                            active_data.patch_document(db,pack,'vehicle_context',ident,data['context'],quality,self.baseline_document,self.historical_value)
                             if isinstance(data.get('research_edges'),list):
-                                active_data.patch_document(db,pack,'research',ident,{'edges':data['research_edges']},'native_reconciled',self.baseline_document,self.historical_value)
+                                active_data.patch_document(db,pack,'research',ident,{'edges':data['research_edges']},quality,self.baseline_document,self.historical_value)
                         else:
-                            active_data.patch_document(db,pack,cat,ident,data,'native_reconciled',self.baseline_document,self.historical_value)
+                            active_data.patch_document(db,pack,cat,ident,data,quality,self.baseline_document,self.historical_value)
                         updates,conflicts=self.apply_facts(db,task,data,mappings);missing.extend(conflicts)
                     except (ValueError,KeyError,TypeError,sqlite3.Error) as exc:
                         db.execute('ROLLBACK TO apply_native')

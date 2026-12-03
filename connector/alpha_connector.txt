@@ -1363,8 +1363,9 @@ def ref_collect(items,task):
         item=native_item(items,'vehicles',ident);ctx=native_vehicle(items,ident)
         # Maintenance refreshes the requested stock/context record only.
         # Configuration and fitting lists are unrelated to this observation.
-        edges=ref_research(ctx)
-        data=dict(vehicle_id=cd,catalogue=item,context=ctx,research_edges=edges)
+        try:edges=ref_research(ctx);research_error=None
+        except Exception as exc:edges=None;research_error=(type(exc).__name__+': '+name_text(exc))[:160]
+        data=dict(vehicle_id=cd,catalogue=item,context=ctx,research_edges=edges,research_error=research_error)
         complete=bool(ctx.get('stock_parameters') and ctx.get('stock_modules'))
         return ('observed' if complete else 'partial'),data
     if cat=='configurations':

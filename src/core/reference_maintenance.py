@@ -339,7 +339,7 @@ class ReferenceMaintenance:
                         disk_room(self.catalogue.root)
                         raw=f.read(MAX_MEMBER+1)
                         if len(raw)!=size or digest(raw)!=wanted[name]:raise Deferred('Definition changed after fingerprint comparison')
-                        self.last={'status':f'Extracting changed game definitions: {len(done)+1} of {len(wanted)}'}
+                        self.last={'status':f"Extracting changed game definitions: {c.execute('SELECT count(*) FROM done').fetchone()[0]+1} of {len(wanted)}"}
                         fmt,node=xml_decode(raw)
                         # Iterencode avoids building an additional full JSON string.
                         encoder=json.JSONEncoder(ensure_ascii=True,separators=(',',':'),allow_nan=False)
@@ -385,8 +385,8 @@ class ReferenceMaintenance:
                         self.catalogue.install(p,gate,before_activate=fence)
                         self.log.normal('Catalogue','REFERENCE_GENERATION_ACTIVATED',f'Changed definitions={changed}; pending reconciliation={len(new)}')
                     finally:p.unlink(missing_ok=True)
-                status='Local definitions refreshed; reconciliation pending' if new else 'Supported definitions match baseline; native data unverified'
-                if not changed and prior:status='No definition changes; reconciliation pending' if new else 'No definition changes; native data unverified'
+                status='Changed game files saved' if new else 'Game files match stored reference'
+                if not changed and prior:status='No additional game-file changes' if new else 'No game-file changes'
                 history=(prior.get('history',[])+[dict(time=time.time(),status=status,**summary)])[-30:]
                 state=dict(schema=SCHEMA,catalogue=self.catalogue.sha,game=str(root),version_sha256=version_hash,inventory=inv,members=current_hash,summary=summary,history=history)
                 try:
