@@ -1,4 +1,4 @@
-"""Verify actual A-v0.3.1 helper updating to separately compiled A-v0.3.2.
+"""Verify actual A-v0.3.2 helper updating to separately compiled A-v0.3.2.1.
 Synthetic catalogue and account; no private data, no game files.
 """
 import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 old_exe,new_exe,old_source=(Path(a).resolve() for a in sys.argv[1:4])
-garage_asset,inventory_asset,previous_garage,previous_crew=(Path(a).resolve() for a in sys.argv[4:8])
+previous_garage,inventory_asset,previous_inventory,previous_crew=(Path(a).resolve() for a in sys.argv[4:8])
 sys.path.insert(0,str(old_source))
 from src.core import updater as u
 from src.core.foundation import Paths,VERSION,Settings
@@ -15,8 +15,8 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
-assert VERSION=='A-v0.3.1'
-NEXT='A-v0.3.2'
+assert VERSION=='A-v0.3.2'
+NEXT='A-v0.3.2.1'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
@@ -37,21 +37,22 @@ def main():
     original_digest=cat.sha
     Settings(root).update(safe_modules='no',update_checks='no',game_path=str(game),reference_auto='yes')
     from src.core.modules import ModuleStore,Package
-    old=Package.parse(previous_garage.read_bytes());assert old.version=='0.1.2'
+    old=Package.parse(previous_garage.read_bytes());assert old.version=='0.1.3'
     old_crew=Package.parse(previous_crew.read_bytes());assert old_crew.version=='0.1.0'
     ModuleStore(root).install(old.raw,approved_digest=old.digest,allow_third_party=True)
     ModuleStore(root).install(old_crew.raw,approved_digest=old_crew.digest,allow_third_party=True)
-    u.save_json(root/u.TRUST,{'garage':old.digest,'crew':old_crew.digest})
+    old_inventory=Package.parse(previous_inventory.read_bytes());assert old_inventory.version=='0.1.0'
+    ModuleStore(root).install(old_inventory.raw,approved_digest=old_inventory.digest,allow_third_party=True)
+    u.save_json(root/u.TRUST,{'garage':old.digest,'crew':old_crew.digest,'inventory':old_inventory.digest})
     log=Diagnostics(root/'logs')
     try:
         backups=Backups(root,db,log,cat)
         e=dict(version=NEXT,asset=u.EXE,release=NEXT,url=u.RELEASE+NEXT+'/'+u.EXE,**u.fingerprint(new_exe),min_core=VERSION,max_core=NEXT,player_schema=1,notes='Core updater acceptance test')
-        module=dict(version='0.1.3',asset='garage.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/garage.qmodule',**u.fingerprint(garage_asset),min_core=NEXT,max_core='A-v0.3.4',player_schema=1,notes='Official Garage module')
-        inventory=dict(version='0.1.0',asset='inventory.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/inventory.qmodule',**u.fingerprint(inventory_asset),min_core=NEXT,max_core='A-v0.3.4',player_schema=1,notes='Official Inventory module')
-        manifest=u.parse_manifest(json.dumps(dict(schema=2,components={'desktop':e,'module:garage':module,'module:inventory':inventory})).encode())
-        assets={u.EXE:new_exe,'garage.qmodule':garage_asset,'inventory.qmodule':inventory_asset}
+        inventory=dict(version='0.1.1',asset='inventory.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/inventory.qmodule',**u.fingerprint(inventory_asset),min_core=NEXT,max_core='A-v0.3.4',player_schema=1,notes='Official Inventory module')
+        manifest=u.parse_manifest(json.dumps(dict(schema=2,components={'desktop':e,'module:inventory':inventory})).encode())
+        assets={u.EXE:new_exe,'inventory.qmodule':inventory_asset}
         with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(assets[entry['asset']],dest)):
-            token=u.prepare(root,backups,manifest,['desktop','module:garage','module:inventory'],threading.Event())
+            token=u.prepare(root,backups,manifest,['desktop','module:inventory'],threading.Event())
         tx=u.transaction(root,token)
         obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed');u.save_json(obsolete/'plan.json',{'old_test_plan':True})
         unfinished=u.transaction(root,'2'*32);shutil.copytree(tx,unfinished)
@@ -76,7 +77,7 @@ def main():
             if 'RECONCILIATION_PREPARED' in content and 'STAGING_CLEANUP' in content:break
             time.sleep(.2)
         assert 'HEALTH_CONFIRMED' in content and 'RECONCILIATION_PREPARED' in content and 'STAGING_CLEANUP' in content,content[-12000:]
-        assert 'GARAGE_PAGE_READY' in content and content.index('GARAGE_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
+        assert 'GARAGE_PAGE_READY' in content and content.rindex('GARAGE_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert 'CREW_PAGE_READY' in content and content.index('CREW_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert 'INVENTORY_PAGE_READY' in content and content.index('INVENTORY_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert content.index('HEALTH_CONFIRMED')<content.index('REFERENCE_HASH_START')
@@ -84,8 +85,8 @@ def main():
         assert (root/'modules'/'packages'/(old_crew.digest+'.qmodule')).read_bytes()==previous_crew.read_bytes()
         index=u.read_json(root/'modules'/'installed-alpha.json')['modules']['inventory'];assert index['enabled'] and index['sha256']==inventory['sha256']
         u.verify(root/'modules'/'packages'/(inventory['sha256']+'.qmodule'),inventory)
-        index=u.read_json(root/'modules'/'installed-alpha.json')['modules']['garage'];assert index['enabled'] and index['sha256']==module['sha256']
-        u.verify(root/'modules'/'packages'/(module['sha256']+'.qmodule'),module)
+        index=u.read_json(root/'modules'/'installed-alpha.json')['modules']['garage'];assert index['enabled'] and index['sha256']==old.digest
+        assert (root/'modules'/'packages'/(old.digest+'.qmodule')).read_bytes()==previous_garage.read_bytes()
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
         assert reopened.pack.lookup('qm_local_definition',['scripts.pkg/'+name])[0]['sha256']==digest(new)
         assert reopened.pack.rule('rule')['value']=={'example':True}
