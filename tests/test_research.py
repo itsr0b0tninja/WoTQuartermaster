@@ -45,3 +45,32 @@ class ResearchTests(unittest.TestCase):
         for e in p['edges']:e['effective_xp']=e['xp']
         self.assertEqual(plans_for(p,2)['routes'],[])
         self.assertIsNone(edge(1,2,20,[None],'historical'))
+
+
+class PackedResearchTests(unittest.TestCase):
+    def test_actual_column_layout_and_pooled_prerequisites(self):
+        import tempfile,sqlite3,json,gzip
+        from pathlib import Path
+        from types import SimpleNamespace
+        from src.core.qmpack import canonical,digest
+        from src.core.research import baseline_graph
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'fixture.qmpack';db=sqlite3.connect(path)
+            db.execute('CREATE TABLE blocks(section INTEGER,ordinal INTEGER,row_count INTEGER,codec TEXT,raw_bytes INTEGER,raw_sha256 TEXT,row_sha256 TEXT,payload BLOB)')
+            sections={}
+            def section(name,cols,rows):
+                i=len(sections)+1;sections[name]=(i,cols,[cols[0]],len(rows),'fixture')
+                raw=canonical(rows);h=digest(raw)
+                db.execute('INSERT INTO blocks VALUES(?,?,?,?,?,?,?,?)',(i,0,len(rows),'rows',len(raw),h,h,gzip.compress(raw)))
+            section('native_row_headers',['id','category','identity','filename','line_number','has_document','status'],[[1,'vehicles','1','fixture',1,1,'recorded'],[2,'vehicles','2','fixture',2,1,'recorded'],[3,'guns','10','fixture',3,1,'recorded']])
+            section('native_document_parts',['row_id','ordinal','key_json','value_id'],[[1,0,'"identity"',1],[1,1,'"base_buy"',2],[2,0,'"identity"',3],[2,1,'"base_buy"',4],[3,0,'"identity"',5]])
+            def ident(n):return {'userName':{'value':n,'status':'observed'}}
+            section('value_pool',['id','value'],[[i,json.dumps(v)] for i,v in enumerate([ident('A'),{'credits':0},ident('B'),{'credits':100},ident('Gun'),[10],[10]],1)])
+            section('data_research_edges',['__original_rowid__','vehicle_id','native_row','ordinal','target','xp','prerequisites_json','status'],[[1,1,1,0,2,100,6,'observed_tuple']])
+            section('module_links',['__original_rowid__','vehicle_id','category','module_id','context','native_row'],[[1,1,'guns',10,'fixture',1]])
+            section('data_automatic_defaults',['__original_rowid__','vehicle_id','ids_json','status','stock_json'],[[1,2,7,'stock_default_rule_applied_extra_fake_turrets_not_observed',None]])
+            db.commit();db.close()
+            pack=SimpleNamespace(path=path,sections=sections,rule=lambda _:True)
+            items,edges,compat=baseline_graph(pack,None)
+            self.assertEqual(items[2]['name'],'B');self.assertEqual(items[2]['price'],{'credits':100})
+            self.assertEqual(items[2]['automatic_defaults'],[10]);self.assertEqual(edges[0]['requires'],[10]);self.assertEqual(compat[1],{10})

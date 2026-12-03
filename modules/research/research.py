@@ -112,7 +112,10 @@ class ResearchPage(QWidget):
             for x in s['accounts']:self.accounts.addItem(' / '.join(x),tuple(x))
             self.accounts.setCurrentIndex(next((i for i in range(self.accounts.count()) if self.accounts.itemData(i)==a),0));self.accounts.blockSignals(False);self.accounts.show()
         else:self.accounts.hide()
-        options=sorted((r['name'],i) for i,r in s.get('items',{}).items() if r.get('category')=='vehicles')
+        vehicles=[(i,r) for i,r in s.get('items',{}).items() if r.get('category')=='vehicles']
+        counts={}
+        for _,r in vehicles:counts[r['name']]=counts.get(r['name'],0)+1
+        options=sorted((r['name'] if counts[r['name']]==1 else r['name']+' · '+str(r.get('nation','Unknown'))+' / tier '+fmt(r.get('tier'))+' · ID '+str(i),i) for i,r in vehicles)
         token=tuple(options)
         if getattr(self,'target_token',None)!=token:
             old=self.target_box.currentData();self.target_box.blockSignals(True);self.target_box.clear()
@@ -158,7 +161,9 @@ class ResearchPage(QWidget):
         if ix>=0:self.target_box.setCurrentIndex(ix);self.tabs.setCurrentIndex(2);self.request_path()
     def request_path(self,*_):
         if not self.s or self.account is None or self.pathjob is not None:return
-        idx=self.target_box.findText(self.target_box.currentText(),Qt.MatchFlag.MatchExactly)
+        idx=self.target_box.currentIndex()
+        if idx<0 or self.target_box.itemText(idx)!=self.target_box.currentText():
+            idx=self.target_box.findText(self.target_box.currentText(),Qt.MatchFlag.MatchExactly)
         if idx<0:self.path_note.setText('Select an exact vehicle from the list.');return
         i=self.target_box.itemData(idx);self.target=i
         self.path_note.setText('Calculating recorded prerequisites…')

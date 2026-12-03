@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.3.3 Research; prior release preserved until verified.
+# Approved A-v0.3.3 Research; exact destination identity and packed graph regression.
 on:
   workflow_dispatch:
   push:
