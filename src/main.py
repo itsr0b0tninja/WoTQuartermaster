@@ -57,6 +57,7 @@ def main(argv=None):
         atomic_text(marker,log.session+'\n'); log.normal('Core','STARTUP','Application startup',force=True)
         phase_started=time.monotonic()
         runtime=Runtime(ModuleStore(root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=unclean or restored in ('abandoned','rolled-back') or args.safe_modules or settings.flag('safe_modules'))
+        runtime.settings=settings
         runtime.data=DataServices(root,log)
         runtime.load()
         log.debug('Performance','STARTUP_SERVICES','Database and module service construction',duration_ms=round((time.monotonic()-phase_started)*1000,1))
@@ -73,7 +74,9 @@ def main(argv=None):
                 def update_health():
                     if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:
                         QTimer.singleShot(100,update_health);return
-                    try:updater.confirm_health(root,args.update_health,window)
+                    try:
+                        if runtime.active('garage') and 'Garage' in runtime.pages:window.ensure_module_page('Garage')
+                        updater.confirm_health(root,args.update_health,window)
                     except Exception as e:log.error('Updater','HEALTH_FAILED','Update health failed',exception=e);app.exit(1);return
                     def committed():
                         state=updater.phase(updater.transaction(root,args.update_health))

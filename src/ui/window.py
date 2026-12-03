@@ -31,7 +31,8 @@ class Window(QMainWindow,UpdatePage):
         self.runtime=runtime if runtime is not None else Runtime(ModuleStore(paths.root),log,tasks,events,allow_third_party=settings.flag('third_party_modules'),safe=settings.flag('safe_modules')).load()
         self.update_health_pending=update_health_pending
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.reference_next=0; self.reference_result={}; self.reference_requested=False; self.module_widgets={}; self.module_rows=None
-        self.connector=Connector(paths.root,self.data.player,log,self.data.reconciler); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0
+        self.runtime.settings=settings
+        self.connector=Connector(paths.root,self.data.player,log,self.data.reconciler); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0;self.garage_live_account=None
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
@@ -77,6 +78,7 @@ class Window(QMainWindow,UpdatePage):
         self.stack.setCurrentWidget(self.pages[name]); self.nav[name].setChecked(True); self.log.debug('UI','NAVIGATION',name)
         if name=='Data Manager': self.refresh_logs()
         if name=='Modules': self.refresh_modules()
+        if name=='Settings':self.checks['follow_vehicle'].setChecked(self.settings.flag('follow_vehicle'))
     def overview(self,l):
         self.account_label=label('No account connected','heading');l.addWidget(self.account_label);self.balance_label=label('Credits —    Free XP —    Gold —    Bonds —','muted');l.addWidget(self.balance_label); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
@@ -205,12 +207,13 @@ class Window(QMainWindow,UpdatePage):
                 widget=rt.page(name)
                 if not isinstance(widget,QWidget):raise TypeError('Page factory must return QWidget')
                 layout.addWidget(widget); self.module_widgets[name]=widget
+                if name=='Garage':self.log.normal('Garage','GARAGE_PAGE_READY','Garage Overview and Modules page created')
             except Exception as exc:
                 rt.fault(mid,exc); self.ensure_module_page(name)
     def app_settings(self,l):
         l.addWidget(label('World of Tanks installation (optional)')); row=QHBoxLayout(); self.game=QLineEdit(self.settings.values['game_path']); row.addWidget(self.game); browse=QPushButton('Browse…'); row.addWidget(browse); browse.clicked.connect(self.browse); l.addLayout(row)
         self.checks={}
-        for key,title,available in [('remember_window','Remember window size and position',True),('always_on_top','Always on top',True),('auto_switch','Follow game state (A-v0.2.x)',False),('follow_vehicle','Follow selected vehicle (A-v0.2.x)',False),('update_checks','Automatically check for updates (hourly)',True)]:
+        for key,title,available in [('remember_window','Remember window size and position',True),('always_on_top','Always on top',True),('auto_switch','Follow game state (A-v0.2.x)',False),('follow_vehicle','Follow selected vehicle',True),('update_checks','Automatically check for updates (hourly)',True)]:
             c=QCheckBox(title); c.setChecked(self.settings.flag(key)); c.setEnabled(available); self.checks[key]=c; l.addWidget(c)
         l.addWidget(label('Logging mode')); self.mode=QComboBox(); self.mode.addItems(MODES); self.mode.setCurrentText(self.log.mode); self.mode.currentTextChanged.connect(self.change_mode); l.addWidget(self.mode)
         save=QPushButton('Save application settings'); save.clicked.connect(self.save_settings); l.addWidget(save); l.addStretch()
@@ -352,7 +355,10 @@ class Window(QMainWindow,UpdatePage):
             finally:
                 if installing:self.connector_installing=False
         self.start_connector_install()
-        s=self.connector_state;state=s['state'];self.connector_header.setText('Connector: '+state)
+        s=self.connector_state;state=s['state'];live_account=(s['region'],s['account']) if 'region' in s and 'account' in s else None
+        if live_account!=self.garage_live_account:
+            self.garage_live_account=live_account;self.events.emit('core_account_changed',live_account)
+        self.connector_header.setText('Connector: '+state)
         self.connector_label.setText(('Installing…' if self.connector_job_install else ('Waiting for connection check…' if self.connector_install_request is not None else state))+('\nRegion: '+s['region'].upper()+'\nGarage vehicles: '+str(s['garage_count'] if s['garage_count'] is not None else 'Unavailable') if 'region' in s else ''))
         coverage=s.get('coverage',{})
         summary='Account sections: '+str(sum(v=='ok' for v in coverage.values()))+'/'+str(len(coverage))+' complete' if coverage else 'Account sections: waiting for connection'

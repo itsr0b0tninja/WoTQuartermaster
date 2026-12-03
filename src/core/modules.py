@@ -89,7 +89,7 @@ class Package:
         if not valid_id(mid) or not isinstance(name,str) or not 1 <= len(name) <= 80 or not name.isprintable():
             raise ValueError('Invalid module identity')
         version(data['version']); lo=version(data['min_core']); hi=version(data['max_core'])
-        if not lo <= version(core or MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1','A-v0.1.4','A-v0.1.4.1','A-v0.1.5','A-v0.2.0','A-v0.2.1','A-v0.2.1.1','A-v0.2.2','A-v0.2.2.1','A-v0.2.2.2','A-v0.2.3','A-v0.2.3.1','A-v0.2.3.2','A-v0.2.4','A-v0.2.4.1','A-v0.2.4.2','A-v0.2.4.3','A-v0.2.4.4') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
+        if not lo <= version(core or MODULE_CORE_VERSION) <= hi and not (VERSION in ('A-v0.1.2','A-v0.1.3','A-v0.1.3.1','A-v0.1.4','A-v0.1.4.1','A-v0.1.5','A-v0.2.0','A-v0.2.1','A-v0.2.1.1','A-v0.2.2','A-v0.2.2.1','A-v0.2.2.2','A-v0.2.3','A-v0.2.3.1','A-v0.2.3.2','A-v0.2.4','A-v0.2.4.1','A-v0.2.4.2','A-v0.2.4.3','A-v0.2.4.4','A-v0.3.0') and hashlib.sha256(raw).hexdigest()=='d76a468909ff9007b27aae32f1fc837323d4cecdecd0cf0c46efacccc4e538b7'):
             raise ValueError('Incompatible core version')
         deps=data['dependencies']
         if not isinstance(deps,dict) or len(deps)>MAX_MODULES or any(not valid_id(k) for k in deps):
@@ -233,6 +233,28 @@ class Context:
     def debug(self, code, message): self.log('Debug',code,message)
     def trace(self, code, message): self.log('Trace',code,message)
     def service(self, name, *args, **kwargs): return self.runtime.call(self.package.id,name,*args,**kwargs)
+    def data_task(self,key,service,*args,**kwargs):
+        """Approved read-only data services run on the shared worker queue."""
+        self.runtime.require_main();self.runtime.require_active(self.package.id)
+        if service not in ('core_data_garage_snapshot','core_data_garage_detail'):raise ValueError('Unsupported worker data service')
+        import sqlite3
+        def read(cancel):
+            if cancel.is_set():return None
+            try:return self.runtime.data.read_service(service,*args,**kwargs) if self.runtime.data is not None else {'error':'Data unavailable'}
+            except (ValueError,OSError,RuntimeError,sqlite3.Error) as exc:
+                self.debug('GARAGE_READ_UNAVAILABLE','Requested garage data unavailable: '+type(exc).__name__)
+                return {'error':'Data unavailable'}
+        return self.runtime.submit(self.package.id,key,read,priority=35)
+    def follow_vehicle(self,value=None):
+        self.runtime.require_main();self.runtime.require_active(self.package.id)
+        settings=self.runtime.settings
+        if settings is None:raise ModuleUnavailable('Application settings unavailable')
+        if value is not None:
+            if type(value) is not bool:raise ValueError('Invalid follow vehicle setting')
+            if settings.flag('follow_vehicle')!=value:
+                settings.update(follow_vehicle='yes' if value else 'no')
+                self.runtime.events.emit('settings_changed',None)
+        return settings.flag('follow_vehicle')
     def emit(self, event, value=None):
         self.runtime.require_main(); self.runtime.require_active(self.package.id)
         if not valid_id(event): raise ValueError('Invalid event name')
@@ -253,7 +275,7 @@ class Runtime:
         self.snapshot={k:v.copy() for k,v in store.entries.items()}
         self.allow_third_party,self.safe=allow_third_party,safe
         self.packages={}; self.status={}; self.loaded={}; self.services={}; self.pages={}; self.subscriptions={}; self.order=[]
-        self.data=None; self.jobs={}; self.lock=threading.RLock(); self.main_thread=threading.get_ident(); self.closing=False; self.started=False
+        self.data=None; self.settings=None; self.jobs={}; self.lock=threading.RLock(); self.main_thread=threading.get_ident(); self.closing=False; self.started=False
 
     def require_main(self):
         if threading.get_ident()!=self.main_thread: raise RuntimeError('Module services/events/pages require main thread')
