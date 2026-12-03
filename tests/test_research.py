@@ -31,6 +31,15 @@ class ResearchTests(unittest.TestCase):
         p=projection(s,self.graph,False);e=next(e for e in p['edges'] if e['target']==2)
         self.assertEqual(e['adjusted_xp'],100);self.assertEqual(e['outstanding_xp'],0);self.assertEqual(e['purchase_price'],{'credits':80})
         self.assertTrue(p['items'][10]['owned'])
+    def test_stock_default_grant_and_shared_free_xp(self):
+        p=projection(self.snapshot(),self.graph,True)
+        p['items'][2]['automatic_defaults']=[11]
+        for e in p['edges']:
+            if e['source']==2 and e['target']==4:e['requires'].append(11)
+        routes=plans_for(p,4)['routes']
+        self.assertEqual(len(routes),2)
+        self.assertNotIn(11,[e['target'] for e in routes[0]['steps']])
+        self.assertNotIn(11,p['unlocked'])
     def test_cycle_and_unknown(self):
         p=projection(self.snapshot(),self.graph,True);p['edges']=[edge(2,3,1,[],'historical'),edge(3,2,1,[],'historical')]
         for e in p['edges']:e['effective_xp']=e['xp']

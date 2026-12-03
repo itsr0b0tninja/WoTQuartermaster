@@ -68,7 +68,7 @@ class ResearchPage(QWidget):
         self.tier=QComboBox();self.tier.addItems(['All tiers']+[str(n) for n in range(1,12)]+['Unknown']);r.addWidget(self.tier)
         self.kind=QComboBox();self.kind.addItems(['All classes','Light tank','Medium tank','Heavy tank','Tank destroyer','SPG','Unknown']);r.addWidget(self.kind)
         self.status=QComboBox();self.status.addItems(['All statuses','Owned','Researched','Available','Locked prerequisites','No recorded research route','Unknown']);r.addWidget(self.status);v.addLayout(r)
-        self.vehicles=table(['Vehicle','Nation','Tier','Class','Status','Premium','Collector','Price','Definition source']);v.addWidget(self.vehicles,2)
+        self.vehicles=table(['Vehicle','Nation','Tier','Class','Status','Premium','Collector','Reward','Price','Definition source']);v.addWidget(self.vehicles,2)
         row=QHBoxLayout();self.image=label('Vehicle image unavailable');self.image.setFixedSize(160,90);self.image.setAlignment(Qt.AlignmentFlag.AlignCenter);row.addWidget(self.image)
         self.selected_note=label('Select a vehicle to see direct research edges.');row.addWidget(self.selected_note,1)
         button=QPushButton('Inspect research paths');button.clicked.connect(ctx.guard(self.open_path));row.addWidget(button);v.addLayout(row)
@@ -105,6 +105,7 @@ class ResearchPage(QWidget):
     def accept(self,s):
         a=tuple(s.get('account') or ()) or None
         if self.account!=a:self.epoch+=1;self.clear_path();self.image_token=None
+        if self.s and self.s.get('input_token')!=s.get('input_token'):self.clear_path()
         self.account=a;self.s=s;self.note.setText(info(s))
         if not s.get('live') and len(s.get('accounts',[]))>1:
             self.accounts.blockSignals(True);self.accounts.clear();self.accounts.addItem('Choose saved account',None)
@@ -128,7 +129,7 @@ class ResearchPage(QWidget):
             if self.tier.currentIndex() and fmt(r.get('tier'))!=self.tier.currentText():continue
             if self.kind.currentIndex() and r.get('vehicle_class','Unknown')!=self.kind.currentText():continue
             if self.status.currentIndex() and r.get('status')!=self.status.currentText():continue
-            rows.append((i,(r['name'],r.get('nation'),r.get('tier'),r.get('vehicle_class'),r.get('status'),r.get('premium'),r.get('collectible'),r.get('price'),r.get('price_quality',r.get('quality')))))
+            rows.append((i,(r['name'],r.get('nation'),r.get('tier'),r.get('vehicle_class'),r.get('status'),r.get('premium'),r.get('collectible'),r.get('reward'),r.get('price'),r.get('price_quality',r.get('quality')))))
         populate(self.vehicles,rows)
         rows=[]
         for i,r in sorted(items.items(),key=lambda x:(str(x[1].get('name','')).casefold(),x[0])):
@@ -187,7 +188,7 @@ class ResearchPage(QWidget):
             except (RuntimeError,Full):self.next_read=now+2
         if self.pathjob and self.pathjob[0].done():
             f,e,i=self.pathjob;self.pathjob=None;p=result(f)
-            if e==self.epoch and i==self.target and isinstance(p,dict) and tuple(p.get('account') or ())==self.account:self.accept_path(p)
+            if e==self.epoch and i==self.target and isinstance(p,dict) and tuple(p.get('account') or ())==self.account and self.s and p.get('input_token')==self.s.get('input_token'):self.accept_path(p)
             elif e==self.epoch and i==self.target:self.path_note.setText('Research route unavailable.')
         if self.imagejob and self.imagejob[0].done():
             f,k=self.imagejob;self.imagejob=None;p=result(f)

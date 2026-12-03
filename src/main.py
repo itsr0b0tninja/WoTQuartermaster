@@ -103,7 +103,7 @@ def main(argv=None):
                 def smoke():
                     if window.db_job is not None or window.backup_job is not None or not window.backup_scanned:
                         QTimer.singleShot(100,smoke); return
-                    window.navigate('Settings'); window.navigate('Modules'); window.navigate('Updates'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True)
+                    window.navigate('General Settings'); window.navigate('Settings'); window.navigate('Modules'); window.navigate('Updates'); window.navigate('Data Manager'); window.navigate('Overview'); window.refresh(); log.normal('Core','SMOKE_READY','Window constructed and navigation exercised',force=True)
                     finish_smoke()
                 QTimer.singleShot(500,smoke)
             result=app.exec(); clean=result==0

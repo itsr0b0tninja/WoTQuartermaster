@@ -36,7 +36,7 @@ def item(cat,mid,doc,quality):
     n=val('nationID');name=val('userName') or val('name')
     return dict(id=mid,category=cat,name=name if isinstance(name,str) and name else 'ID '+str(mid),
                 internal=val('name'),tier=count(val('level')),nation=NATIONS[n] if type(n) is int and 0<=n<len(NATIONS) else 'Unknown',
-                vehicle_class=CLASSES.get(val('type'),'Unknown'),premium=val('isPremium'),collectible=val('isCollectible'),
+                vehicle_class=CLASSES.get(val('type'),'Unknown'),premium=val('isPremium'),collectible=val('isCollectible'),reward=val('isSpecial') if val('isSpecial') is not None else val('isReward'),
                 price=money(d.get('base_buy')),quality=quality)
 
 def edge(source,target,xp,requirements,quality,quote=None):
@@ -64,7 +64,7 @@ def baseline_graph(pack,reconciler,cancel=None):
             raw_edges.append(r)
             if type(r.get('prerequisites_json')) is int:needed.add(r['prerequisites_json'])
     defaults={}
-    for r in section_rows(pack,'data_automatic_defaults',cancel):
+    for r in section_rows(pack,'data_automatic_defaults',cancel) if pack.rule('master.rule.research') else ():
         if r.get('status')=='stock_default_rule_applied_extra_fake_turrets_not_observed' and type(r.get('ids_json')) is int:
             defaults[r['vehicle_id']]=r['ids_json'];needed.add(r['ids_json'])
     vals={}
@@ -193,6 +193,7 @@ def projection(snap,graph,include_free=False):
         e['remaining_xp']=max(0,e['effective_xp']-xp[a]) if xp.get(a) is not None else None
         e['free_xp_used']=min(free,e['remaining_xp']) if include_free and free is not None and e['remaining_xp'] is not None else 0 if not include_free else None
         e['outstanding_xp']=max(0,e['remaining_xp']-e['free_xp_used']) if e['remaining_xp'] is not None and e['free_xp_used'] is not None else None
+        if b in unlocked:e['remaining_xp']=0;e['free_xp_used']=0;e['outstanding_xp']=0
     incoming=defaultdict(list);outgoing=defaultdict(list)
     for e in edges:incoming[e['target']].append(e);outgoing[e['source']].append(e)
     mounted_all=set().union(*mounted.values()) if mounted else set()
@@ -318,6 +319,7 @@ class ResearchData:
         if data.get('account')!=self.player.garage_snapshot(account).get('account'):raise ValueError('Account changed')
         data['reference_quality']=self.reconciler.status()
         data['catalogue']=self.catalogue.sha
+        data['input_token']=repr((data['account'],data['known'],data['unlocked'],sorted(data['xp'].items()),data['free_xp'],data['include_free'],self.graph_key,[(e['source'],e['target'],e['xp'],e['requires'],e['adjusted_xp'],e['purchase_price']) for e in data['edges'] if e['quality']=='account observed']))
         if inventory_id is not None:
             tank=next((k for k,v in data['owned'].items() if v==inventory_id),None)
             data['vehicle']=tank
@@ -326,7 +328,7 @@ class ResearchData:
         s=self.snapshot(account,cancel=cancel)
         if account is not None and tuple(account)!=s.get('account'):raise ValueError('Account changed')
         result=plans_for(s,target)
-        result.update(account=s['account'],revision=s['revision'],target=target,items=s['items'],include_free=s['include_free'],catalogue=s['catalogue'])
+        result.update(account=s['account'],revision=s['revision'],target=target,items=s['items'],include_free=s['include_free'],catalogue=s['catalogue'],input_token=s['input_token'])
         return result
     def image(self,tank):
         graph=self.reference();r=graph[0].get(identity(tank),{})
