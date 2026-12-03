@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.3.1 Crew; verify combined upgrade before publication.
+# Approved A-v0.3.1 Crew; retry with retained bundled Example compatibility.
 on:
   workflow_dispatch:
   push:
@@ -48,7 +48,8 @@ jobs:
       - name: Validate bundled Connector bytecode
         run: python -c "from src.core.connector import bundle; assert bundle()"
       - name: Run cumulative regression tests
-        run: python -m unittest discover -s tests -v
+        timeout-minutes: 5
+        run: python -c "import faulthandler,unittest; faulthandler.dump_traceback_later(120,repeat=True); suite=unittest.defaultTestLoader.discover('tests'); result=unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(not result.wasSuccessful())"
       - name: Native Windows window-state regression
         env:
           QT_QPA_PLATFORM: windows
