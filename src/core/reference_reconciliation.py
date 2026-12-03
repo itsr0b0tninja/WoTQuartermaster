@@ -10,13 +10,13 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 from .qmpack import canonical,digest
-from .reference_fields import classify,records,NATIONS,parsed,number,kids,typed,integer
+from .reference_fields import classify,records,NATIONS,parsed,number,kids,typed,integer,native_entity_candidate
 from . import reference_apply as active_data
 from .backups import unsafe
 from .foundation import atomic_text,game_candidate
 from .reference_maintenance import SECTION,INDEX,rows,read_state,version_digest,Gate
 
-SCHEMA=4
+SCHEMA=5
 ITEMS={'vehicles','chassis','turrets','guns','engines','radios','ammunition','equipment','consumables','boosters','crew_books','camouflage','styles'}
 TERMINAL={'observed','partial','unavailable','rejected'}
 def dump(x):return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False)
@@ -142,6 +142,9 @@ class Reconciler:
         if not state or state.get('version_sha256')!=version_digest(game):return {'status':'File comparison required'}
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
+            if not meta and self.metadata(db).get('schema')=='4' and self.metadata(db).get('catalogue')==sha and self.metadata(db).get('game')==str(game) and self.metadata(db).get('version_hash')==state['version_sha256']:
+                self.repair_plan(db,pack,gate)
+                meta=self.active(db,game)
             if meta:
                 if db.execute('PRAGMA freelist_count').fetchone()[0]*db.execute('PRAGMA page_size').fetchone()[0]>=8*1024*1024:
                     active_data.compact(db,self.log,self.path)
@@ -220,7 +223,7 @@ class Reconciler:
                                         # The game's sell price can have a distinct
                                         # rule. Keep that request to this item.
                                         if baseline.get('base_sell') is None:continue
-                            if field in cosmetic:continue
+                            if field in cosmetic or field.startswith('local/'):continue
                             if fid in applied and field not in ('price','base_price'):continue
                             if cat=='vehicle_context' and field in presentation:continue
                             if cat=='vehicles' and field not in presentation:cat='vehicle_context'
@@ -254,6 +257,7 @@ class Reconciler:
                 for member,record in changes['new_entities']:
                     cat=record['category'];target='vehicles' if cat=='vehicle_list' else cat
                     if target not in ITEMS|{'maps','crew_perks'} or not member.startswith('scripts.pkg/'):continue
+                    if not native_entity_candidate(member,cat,record['name'],record['path'],record.get('local_id'),record.get('context')):continue
                     if (cat,record.get('nation'),record['name'].lower()) in old_names or (target,record.get('nation'),record['name'].lower()) in old_names:continue
                     task={'category':'resolve','identity':record['name'],'target':target,'nation':record.get('nation')}
                     try:shape_task(task)
@@ -373,6 +377,48 @@ class Reconciler:
             if active_data.update_fact(db,pack,fact,v,self.historical_value,observed_status):count+=1
         return count,errors
 
+    @staticmethod
+    def reader_field_seen(doc,cat,field):
+        # Exact installed-reader properties, not aliases for old incompatible facts.
+        descriptor=doc.get('descriptor') or {}
+        prop={('ammunition','damage/armor'):'armorDamage',('ammunition','damage/devices'):'deviceDamage',
+              ('chassis','armor'):'materials',('turrets','armor'):'materials'}.get((cat,field))
+        if prop:return active_data.observed(descriptor.get(prop)) is not active_data.MISSING
+        if cat=='guns' and field=='turretYawLimits':
+            v=descriptor.get(field)
+            # _readGunLocals represents full traverse with an observed None.
+            return isinstance(v,dict) and v.get('status')=='observed' and 'value' in v and v['value'] is None
+        return False
+
+    def repair_plan(self,db,pack,gate):
+        """Upgrade the existing compact database in place. Preserve applied values,
+        successful requests, file evidence and account data; repair only the plan."""
+        removed=0;retried=0
+        with db:
+            for k,raw,status in db.execute('SELECT key,request,status FROM tasks').fetchall():
+                gate.check()
+                task=json.loads(raw)
+                needs=db.execute('SELECT member,field FROM task_needs WHERE task=?',(k,)).fetchall()
+                if task['category']=='resolve':
+                    for member,field in needs:
+                        candidates=db.execute('SELECT path,category,name,local_id,role FROM entities WHERE member=? AND lower(name)=?',(member,task['identity'].lower())).fetchall()
+                        if any(native_entity_candidate(member,c,n,p,l,r) for p,c,n,l,r in candidates):continue
+                        db.execute('DELETE FROM task_needs WHERE task=? AND member=?',(k,member))
+                        db.execute('DELETE FROM dependencies WHERE task=? AND member=?',(k,member))
+                    if not db.execute('SELECT 1 FROM dependencies WHERE task=?',(k,)).fetchone() and status!='observed':
+                        db.execute('DELETE FROM task_observations WHERE task=?',(k,))
+                        db.execute('DELETE FROM tasks WHERE key=?',(k,));removed+=1
+                        continue
+                # local/* is raw provenance retained by the Collector; never
+                # request it as a literal shared native descriptor attribute.
+                db.execute("DELETE FROM task_needs WHERE task=? AND field LIKE 'local/%'",(k,))
+                if status in ('partial','unavailable','rejected'):
+                    db.execute("UPDATE tasks SET status='pending',due=0,error=NULL WHERE key=?",(k,));retried+=1
+            db.execute('DELETE FROM exchange')
+            db.execute("UPDATE meta SET value=? WHERE key='schema'",(str(SCHEMA),))
+            gate.check(force=True)
+        self.log.normal('Catalogue','REFERENCE_PLAN_REPAIRED',f'Invalid identity requests removed={removed}; outstanding requests retried={retried}; applied data retained')
+
     def required_missing(self,task,data,fields,mappings):
         cat=task['category'];docs=self.documents(task,data)
         if cat=='resolve':return []
@@ -406,12 +452,12 @@ class Reconciler:
                 continue
             relevant=[(rc,c,ident,accessor) for _,rc,c,ident,accessor,f,_ in mappings if f==field]
             if relevant:
-                if not any(seen(docs.get(rc),accessor,c,ident) for rc,c,ident,accessor in relevant):missing.append(field+': '+', '.join(sorted({v[3] for v in relevant}))+' unavailable')
+                if not any(seen(docs.get(rc),accessor,c,ident) for rc,c,ident,accessor in relevant) and not self.reader_field_seen(doc,cat,field):missing.append(field+': '+', '.join(sorted({v[3] for v in relevant}))+' unavailable')
             else:
                 access={'level':'item.level','damage/armor':'item.descriptor.damage','unlocks':'item.descriptor.unlocksDescrs'}.get(field,'item.descriptor.'+field)
                 if cat=='maps':access='ArenaType.g_cache[key].'+field
                 elif cat=='crew_perks':access='tankmen.getSkillsConfig().getSkill(name).'+field
-                if not seen(doc,access) and not seen(doc,'item.'+field):missing.append(field+': no observed value at '+access)
+                if not seen(doc,access) and not seen(doc,'item.'+field) and not self.reader_field_seen(doc,cat,field):missing.append(field+': no observed value at '+access)
         return missing
 
     def response_errors(self,data):
@@ -507,7 +553,7 @@ class Reconciler:
         from .connector import read_bytes,obj,atomic_bytes
         if cancel.is_set() or not self.path.exists():return
         game=game_candidate(game)
-        if game is None or metadata['version'] not in ('0.1.6','0.1.7'):return
+        if game is None or metadata['version'] not in ('0.1.8',):return
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
             if not meta:return

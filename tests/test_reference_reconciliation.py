@@ -3,6 +3,7 @@ import gzip,json,sqlite3,time,unittest
 from contextlib import closing
 import test_reference_maintenance as fixtures
 from src.core.reference_reconciliation import Reconciler
+from src.core.reference_fields import native_entity_candidate
 from src.core.qmpack import canonical,digest,file_hash,key
 from src.core import reference_apply as active_data
 class Log(fixtures.Log):
@@ -55,7 +56,7 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(self.check()['hashed'],0)
         self.log=Log();self.r=Reconciler(self.cat,self.log)
         self.folder=self.root/'cache'/'connector';self.folder.mkdir(parents=True,exist_ok=True)
-        self.meta=dict(version='0.1.6',installation='a'*32,region='eu',patch='2.4.2.1')
+        self.meta=dict(version='0.1.8',installation='a'*32,region='eu',patch='2.4.2.1')
         self.snap=dict(session='b'*32,account='c'*24,revision=1)
     def prepare(self):
         return self.r.prepare(str(self.game),self.cancel,closed=lambda:True)
@@ -163,6 +164,29 @@ class ReconciliationTests(unittest.TestCase):
             k=active_data.pooled(db,self.cat.pack,{'same':'a'*100000})
             self.assertEqual(k,active_data.pooled(db,self.cat.pack,{'same':'a'*100000}))
             self.assertEqual(json.loads(active_data.pool_text(db,k)),{'same':'a'*100000})
+    def test_reader_identity_and_properties(self):
+        base='scripts.pkg/scripts/'
+        self.assertFalse(native_entity_candidate(base+'item_defs/tankmen/usa.xml','crew_perks','captain','/root/ranks[0]/captain[0]',1,'definition_entry'))
+        self.assertFalse(native_entity_candidate(base+'arena_defs/new_map.xml','maps','geometry','/root/geometry[0]',None,'definition_entry'))
+        self.assertTrue(native_entity_candidate(base+'arena_defs/new_map.xml','maps','new_map','/root',None,'document'))
+        self.assertFalse(native_entity_candidate(base+'item_defs/vehicles/usa/components/shells.xml','ammunition','icons','/root/icons[0]',None,'component_entry'))
+        self.assertTrue(native_entity_candidate(base+'item_defs/vehicles/usa/components/shells.xml','ammunition','Shell','/root/Shell[0]',10,'component_entry'))
+        observed=lambda v:dict(value=v,status='observed')
+        self.assertTrue(self.r.reader_field_seen({'descriptor':{'turretYawLimits':observed(None)}},'guns','turretYawLimits'))
+        self.assertFalse(self.r.reader_field_seen({'descriptor':{'turretYawLimits':dict(value=None,status='unavailable')}},'guns','turretYawLimits'))
+        self.assertTrue(self.r.reader_field_seen({'descriptor':{'armorDamage':observed([40,40])}},'ammunition','damage/armor'))
+        self.assertTrue(self.r.reader_field_seen({'descriptor':{'materials':observed({'1':{'armor':25}})}},'turrets','armor'))
+    def test_schema_four_plan_repair_preserves_values(self):
+        self.prepare();req=self.exchange()
+        self.response(req,[dict(key=req['tasks'][0]['key'],status='observed',data=self.native_row(),error=None)])
+        self.exchange()
+        with closing(self.r.connect()) as db,db:
+            db.execute("UPDATE meta SET value='4' WHERE key='schema'")
+            member='scripts.pkg/scripts/item_defs/tankmen/usa.xml'
+            self.r.add(db,member,dict(category='resolve',target='crew_perks',identity='captain',nation=None),'new entity')
+        self.assertEqual(self.prepare()['requests'],1)
+        self.assertEqual(self.prepare()['observed'],1)
+        self.assertEqual(self.r.read('vehicle_context','129')['records'][0]['data']['stock_parameters']['speed'],45)
     def test_session_change_preserves_pending(self):
         self.prepare();req=self.exchange();self.snap['session']='d'*32
         now=time.time();self.assertIsNone(self.exchange(now))

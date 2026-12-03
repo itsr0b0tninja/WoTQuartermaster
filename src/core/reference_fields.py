@@ -132,6 +132,25 @@ def entity_nodes(cat,nation,member,root):
                     yield cat,str(n.get("name","")),leaf,path,n,"definition_entry"
 
 
+def native_entity_candidate(member,category,name,path,local_id,role):
+    """Native identities are defined by source readers, not arbitrary XML tags."""
+    leaf=PurePosixPath(member).stem
+    low=name.lower()
+    if low.startswith('xmlns:') or low in ('icons','shared','ids'):return False
+    if category=='maps':
+        # ArenaType reads geometry by XML filename; nested fields and _list_ entries
+        # are not arena identities. A list entry is retained as source evidence.
+        return path=='/root' and name==leaf and not leaf.startswith('_')
+    if category=='crew_perks':
+        parts=PurePosixPath(member.lower()).parts
+        if 'tankmen' in parts and (leaf.lower() in NATIONS or leaf.lower()=='lore'):return False
+        return role=='definition_entry' and ('skill' in leaf.lower() or 'perk' in leaf.lower()) and local_id is not None
+    if category in COMPONENTS.values() or category=='vehicle_list':
+        return local_id is not None and role in ('national_list_entry','shared_definition','component_entry','component_id_entry')
+    if category=='vehicles':return role=='vehicle_definition'
+    if category in ('equipment','consumables'):return role=='definition_entry' and local_id is not None
+    return False
+
 def classify(member):
     p=PurePosixPath(member.lower());parts=p.parts
     for i,k in enumerate(parts[:-1]):

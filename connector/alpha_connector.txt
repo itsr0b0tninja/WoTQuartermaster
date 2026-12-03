@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.7'
+VERSION = '0.1.8'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -1103,7 +1103,7 @@ MODULE_FIELDS={
  'fuelTanks':'compactDescr name weight maxHealth healthParams',
  'turrets':'compactDescr name level weight maxHealth armor circularVisionRadius rotationSpeed yawLimits turretYawLimits camouflage healthParams multiGun',
  'guns':'compactDescr name level weight maxHealth reloadTime aimingTime forcedReloadTime maxAmmo shotDispersionAngle shotDispersionFactors invisibilityFactorAtShot rotationSpeed pitchLimits turretYawLimits clip burst autoreload autoreloadHasBoost autoShoot twinGun dualGun dualAccuracy multiGun controllableReload tags healthParams',
- 'ammunition':'compactDescr name level caliber kind damage mechanics normalizationAngle ricochetAngle explosionRadius stunRadius hasStun price tags'
+ 'ammunition':'compactDescr name level caliber kind armorDamage deviceDamage damage mechanics normalizationAngle ricochetAngle explosionRadius stunRadius hasStun price tags'
 }
 RULE_FIELDS='name tags price level vehicleFilter incompatibleTags incompatibleGroups group categories script cooldown cooldownTime reuseTime duration activationDelay crewLevelIncrease removable isRemovable isBuiltIn isForSale isRegular isDeluxe isTrophy isModernized isUpgradable isUpgraded xp experience crewXP bookType effect effects bonus bonuses params kpi'
 TYPE_FIELDS='compactDescr name tags crewRoles level maxHealth speedLimits invisibility camouflage hullAimingParams siegeModeParams siegeMode hasSiegeMode hasHydraulicChassis fieldModification fieldModificationParams defaultAmmo defaultEquipment defaultCrew defaultShells defaultConsumables unlocksDescrs autoUnlockedComponents defaultUnlocks defaultUnlocksDescrs'
@@ -1134,6 +1134,12 @@ def value_object(obj,names,p,path):
 
 def native_module(obj,cat,p,path):
     row=project(obj,MODULE_FIELDS[cat]+' unlocksDescrs',p,path)
+    if cat in ('chassis','turrets'):
+        key=path+'.materials'
+        materials=p.get(key,lambda:{name_text(k):extra_value(v._asdict()) for k,v in obj.materials.items()})
+        row['materials']={'value':materials,'status':'unavailable' if key in p.errors else 'observed'}
+    if cat=='turrets':
+        row.update(project(obj,'primaryArmor',p,path))
     if cat=='guns':
         row['shots']=p.get(path+'.shots',lambda:shot_rows(obj,p,path))
         row['special']=p.get(path+'.special',lambda:targeted_gun(obj,p,path+'.special'))
