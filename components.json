@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.4",
+      "version": "A-v0.2.4.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.4",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4/WoTQuartermaster.exe",
-      "size": 52053484,
-      "sha256": "183f7bd064d0303288cb16ec12b242efbc1548f4c8cba1017a1fc96e36eb26ef",
-      "min_core": "A-v0.2.3.2",
-      "max_core": "A-v0.2.4",
+      "release": "A-v0.2.4.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4.1/WoTQuartermaster.exe",
+      "size": 52057730,
+      "sha256": "c3e73e989cbcf1ede268b989823ffb62652ac4b43a4672623a44fadc9445f45a",
+      "min_core": "A-v0.2.4",
+      "max_core": "A-v0.2.4.1",
       "player_schema": 1,
-      "notes": "Saved definition reconciliation and targeted game collection."
+      "notes": "Field-level reconciliation; no blanket configuration or fitting requests."
     }
   }
 }
