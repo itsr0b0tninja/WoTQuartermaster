@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.4.1",
+      "version": "A-v0.2.4.2",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.4.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4.1/WoTQuartermaster.exe",
-      "size": 52057730,
-      "sha256": "c3e73e989cbcf1ede268b989823ffb62652ac4b43a4672623a44fadc9445f45a",
-      "min_core": "A-v0.2.4",
-      "max_core": "A-v0.2.4.1",
+      "release": "A-v0.2.4.2",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4.2/WoTQuartermaster.exe",
+      "size": 52073790,
+      "sha256": "bf98f19c100ceb0d9cd9d6923d22dcc4c79ce5b31509ed4804441481f945042d",
+      "min_core": "A-v0.2.4.1",
+      "max_core": "A-v0.2.4.2",
       "player_schema": 1,
-      "notes": "Field-level reconciliation; no blanket configuration or fitting requests."
+      "notes": "Active reference record updates."
     }
   }
 }
