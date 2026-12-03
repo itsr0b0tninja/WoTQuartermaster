@@ -267,7 +267,7 @@ class Window(QMainWindow,UpdatePage):
         self.reference_history.setEnabled(bool(self.reference_result.get('history')))
         rec=self.data.reconciler.status();msg='Reconciliation: '+rec['status']
         if 'files' in rec:msg+=f"\nDefinitions applied: {rec['files']} | Current records: {rec['entities']}\nGame requests: {rec['observed']+rec['rejected']} answered | {rec['waiting']} waiting | {rec['review']} need review\nFiles awaiting native verification: {rec['pending_members']}"
-        if rec.get('waiting'):msg+='\nInstall the current Connector and enter the garage to continue.'
+        if rec.get('waiting'):msg+='\nEnter the garage to collect only missing changed information.'
         self.reconciliation_label.setText(msg)
         if busy or self.data.catalogue.pack is None:return
         game=self.settings.values['game_path']

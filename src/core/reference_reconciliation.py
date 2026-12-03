@@ -10,12 +10,12 @@ from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 from .qmpack import canonical,digest
-from .reference_fields import classify,records,NATIONS
+from .reference_fields import classify,records,NATIONS,parsed,number,kids
 from .backups import unsafe
 from .foundation import atomic_text,game_candidate
 from .reference_maintenance import SECTION,rows,read_state,version_digest,Gate
 
-SCHEMA=1
+SCHEMA=2
 ITEMS={'vehicles','chassis','turrets','guns','engines','radios','ammunition','equipment','consumables','boosters','crew_books','camouflage','styles'}
 TERMINAL={'observed','partial','unavailable','rejected'}
 def dump(x):return json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(',',':'),allow_nan=False)
@@ -54,10 +54,23 @@ def source_dicts(pack,section,gate):
     for row in rows(pack,section,gate):yield dict(zip(cols,row))
 
 def task_for(cat,ident):
-    if cat=='vehicles':cat='vehicle_context'
     task={'category':cat,'identity':str(ident)}
     try:shape_task(task);return task
     except ValueError:return None
+
+def definition_at(node,path):
+    # Paths are from the existing Master Collector. If a sibling moved,
+    # use its unique name; never guess between repeated names.
+    if not isinstance(path,str) or not path.startswith('/root'):return None
+    for part in path.split('/')[2:]:
+        m=re.fullmatch(r'(.*)\[([0-9]+)\]',part)
+        if not m:return None
+        name,i=m.group(1),int(m.group(2));children=kids(node)
+        matches=[x for x in children if x.get('name')==name]
+        if len(matches)==1:node=matches[0]
+        elif len(matches)>1 and i<len(children) and children[i].get('name')==name:node=children[i]
+        else:return None
+    return node
 
 class Reconciler:
     def __init__(self,catalogue,log):
@@ -76,6 +89,8 @@ class Reconciler:
         CREATE INDEX IF NOT EXISTS entity_name ON entities(category,nation,name);
         CREATE TABLE IF NOT EXISTS tasks(key TEXT PRIMARY KEY,request TEXT NOT NULL,status TEXT NOT NULL,result TEXT,attempts INTEGER NOT NULL DEFAULT 0,due REAL NOT NULL DEFAULT 0,error TEXT);
         CREATE TABLE IF NOT EXISTS dependencies(member TEXT NOT NULL,task TEXT NOT NULL,PRIMARY KEY(member,task),FOREIGN KEY(task) REFERENCES tasks(key));
+        CREATE TABLE IF NOT EXISTS field_changes(id INTEGER PRIMARY KEY,member TEXT NOT NULL,record_id INTEGER NOT NULL,field TEXT,path TEXT,old_value TEXT,new_value TEXT,status TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS fact_updates(fact_id INTEGER PRIMARY KEY,category TEXT,identity TEXT,accessor TEXT,value TEXT);
         CREATE TABLE IF NOT EXISTS exchange(id INTEGER PRIMARY KEY CHECK(id=1),request TEXT NOT NULL);
         """)
         return db
@@ -87,7 +102,9 @@ class Reconciler:
         if game is not None and (meta.get('game')!=str(game) or meta.get('version_hash')!=version_digest(game)):return None
         return meta
     def add(self,db,member,task):
-        shape_task(task);k=task_key(task)
+        shape_task(task)
+        if task['category'] in ('configurations','fitting'):raise ValueError('Automatic configuration/fitting expansion disabled')
+        k=task_key(task)
         db.execute("INSERT OR IGNORE INTO tasks(key,request,status) VALUES(?,?,'pending')",(k,dump(task)))
         if member is not None:db.execute('INSERT OR IGNORE INTO dependencies VALUES(?,?)',(member,k))
         return k
@@ -126,7 +143,7 @@ class Reconciler:
             # streamed from the existing pack; no new game-file audit.
             members={};sources={};record_members={};affected_records=set()
             with db:
-                for table in ('exchange','dependencies','tasks','entities','members','meta'):
+                for table in ('exchange','dependencies','tasks','field_changes','fact_updates','entities','members','meta'):
                     db.execute('DELETE FROM '+table)
                 for member,info,node in decoded_members(pack,gate):
                     gate.check();cat,nat=classify(member)
@@ -138,86 +155,112 @@ class Reconciler:
                             db.execute('INSERT INTO entities VALUES(?,?,?,?,?,?,?,?,?)',(member,*row[:-1],dump(row[-1])))
                 for r in source_dicts(pack,'file_sources',gate):
                     if r['member'] in members:sources[r['id']]=r['member']
-                historical_names={}
-                for r in source_dicts(pack,'file_records',gate):
-                    member=sources.get(r['source_id'])
-                    if member:
-                        rid=r['id'];record_members[rid]={member};affected_records.add(rid)
-                        historical_names.setdefault(member,set()).add((r['category'],r.get('nation'),r['name'].lower()))
-                # Reverse installable/research links reach the vehicles using a
-                # changed shared component, instead of scanning every vehicle.
-                from collections import defaultdict,deque
-                reverse=defaultdict(set);research=[]
-                for r in source_dicts(pack,'data_file_relationships',gate):
-                    a,b=r.get('target_record'),r.get('parent_record')
-                    if a is None or b is None:continue
-                    if r['kind'] in ('installable','shared_base','first_component_candidate','gun_ammunition'):reverse[a].add(b)
-                    elif r['kind']=='research':research.append((a,b))
-                todo=deque(record_members)
-                while todo:
-                    gate.check();target=todo.popleft()
-                    for parent in reverse[target]:
-                        deps=record_members.setdefault(parent,set());before=len(deps);deps.update(record_members[target])
-                        if len(deps)!=before:todo.append(parent)
-                # Research links need one direct predecessor, not the entire
-                # upstream technology tree (which did not change).
-                related={}
-                for target,parent in research:
-                    if target in record_members:related.setdefault(parent,set()).update(record_members[target])
-                for parent,deps in related.items():record_members.setdefault(parent,set()).update(deps)
-                headers={};linked=[]
-                for r in source_dicts(pack,'identity_links',gate):
-                    deps=record_members.get(r['file_record'])
-                    if deps:linked.append((r,deps));headers[r['native_row']]=None
-                if headers:
-                    for r in source_dicts(pack,'native_row_headers',gate):
-                        if r['id'] in headers:headers[r['id']]=r
-                for r,deps in linked:
+                # Reuse the catalogue's exact field paths, values and proven
+                # native equivalences. A changed file is not a changed entity.
+                from collections import defaultdict
+                old_records={v['id']:v for v in source_dicts(pack,'file_records',gate)}
+                fields_by_member=defaultdict(list)
+                for f in source_dicts(pack,'data_file_fields',gate):
+                    if f['source_id'] in sources:fields_by_member[sources[f['source_id']]].append(f)
+                pool_ids={f['value_json'] for fs in fields_by_member.values() for f in fs}
+                pool={v['id']:json.loads(v['value']) for v in source_dicts(pack,'value_pool',gate) if v['id'] in pool_ids}
+                changed=defaultdict(list);known=set();unresolved=set();seen_fields=set()
+                for member,info,node in decoded_members(pack,gate):
                     gate.check()
-                    candidates=[task_for(r['category'],r['identity'])]
-                    h=headers.get(r['native_row'])
-                    if h:candidates.append(task_for(h['category'],h['identity']))
-                    for task in candidates:
-                        if task:
-                            for member in deps:self.add(db,member,task)
-                # Current named entities that did not exist in the old source
-                # require identity resolution in the live game, not guessed IDs.
-                for member,(_,cat,nat) in members.items():
+                    for f in fields_by_member[member]:
+                        # Derived price summaries are represented by their raw
+                        # price field. Do not compare differently shaped values.
+                        if f['field']=='base_price':continue
+                        fid=f['id'];known.add(member)
+                        old=pool.get(f['value_json'])
+                        if f['value_json'] not in pool:
+                            try:old=self.historical_value(pack,f['value_json'])
+                            except (ValueError,KeyError):unresolved.add(member);continue
+                        child=definition_at(node,f['path'])
+                        if child is None:
+                            unresolved.add(member)
+                            db.execute('INSERT OR REPLACE INTO field_changes VALUES(?,?,?,?,?,?,?,?)',(fid,member,f['record_id'],f['field'],f['path'],dump(old),None,'missing_or_ambiguous'))
+                            continue
+                        new=parsed(child,f['unit'])
+                        if old==new:continue
+                        db.execute('INSERT OR REPLACE INTO field_changes VALUES(?,?,?,?,?,?,?,?)',(fid,member,f['record_id'],f['field'],f['path'],dump(old),dump(new),'file_observed'))
+                        changed[f['record_id']].append((member,fid,f['field'],old,new))
+                        seen_fields.add(fid)
+                # Proven invariant field/native value links permit direct updates
+                # without making a request to the game.
+                eq=defaultdict(list)
+                for e in source_dicts(pack,'file_native_equivalence',gate):
+                    if e['field_id'] in seen_fields:eq[e['field_id']].append(e['fact_id'])
+                wanted_facts={i for ids in eq.values() for i in ids}
+                facts={x['id']:x for x in source_dicts(pack,'native_fact_values',gate) if x['id'] in wanted_facts} if wanted_facts else {}
+                symbols={x['id']:x['value'] for x in source_dicts(pack,'symbols',gate)} if facts else {}
+                directly_applied=set()
+                for vals in changed.values():
+                    for member,fid,field,old,new in vals:
+                        if type(old) not in (int,float) or type(new) not in (int,float):continue
+                        for fact_id in eq.get(fid,()):
+                            fact=facts.get(fact_id)
+                            if not fact:continue
+                            cat,ident,accessor=(symbols.get(fact[k]) for k in ('category','identity','accessor'))
+                            if not all(isinstance(x,str) for x in (cat,ident,accessor)):continue
+                            # Only exact descriptor fields with a proven invariant
+                            # relationship, not calculated parameters.
+                            if not accessor.startswith('item.descriptor.') or accessor.count('.')!=2:continue
+                            db.execute('INSERT OR REPLACE INTO fact_updates VALUES(?,?,?,?,?)',(fact_id,cat,ident,accessor,dump(new)))
+                            directly_applied.add(fid)
+                # One request for an actual changed record, only where the
+                # existing value cannot be updated from the file. No fan-out.
+                linked=defaultdict(set)
+                for l in source_dicts(pack,'identity_links',gate):
+                    rid=l['file_record']
+                    if rid not in changed:continue
+                    cat=l['category'];ident=l['identity']
+                    if cat=='vehicle_context':continue
+                    task={'category':cat,'identity':str(ident)}
+                    try:shape_task(task)
+                    except ValueError:continue
+                    if cat in ITEMS|{'maps','crew_perks'}:linked[rid].add(dump(task))
+                for rid,values in changed.items():
+                    for member,fid,field,old,new in values:
+                        gate.check()
+                        if fid in directly_applied:continue
+                        # Presentation-only changes never need native calculation.
+                        if field in ('userString','description','shortDescription','longDescription','icon','shortDescriptionSpecial','longDescriptionSpecial'):continue
+                        tasks=linked.get(rid,set())
+                        if not tasks:unresolved.add(member)
+                        for raw in tasks:
+                            task=json.loads(raw)
+                            # Prices use the item record, not a vehicle preview.
+                            if task['category']=='vehicles' and field not in ('price','base_price','level','tags','id'):
+                                task['category']='vehicle_context'
+                            self.add(db,member,task)
+                # Keep new source definitions locally. Only a genuinely new
+                # named, supported entity is eligible for a single identity
+                # request. Unrecognised data is marked for review, never expanded.
+                historical_names={(v['category'],v.get('nation'),v['name'].lower()) for v in old_records.values()}
+                for member,(info,cat,nat) in members.items():
                     gate.check()
-                    old=historical_names.get(member,set())
+                    if info[1]=='removed':unresolved.add(member);continue
+                    if member not in known:unresolved.add(member)
                     for ec,en,name,role in db.execute('SELECT category,nation,name,role FROM entities WHERE member=?',(member,)).fetchall():
+                        if role not in ('vehicle_definition','national_list_entry','shared_definition','component_entry','definition_entry'):continue
                         target='vehicles' if ec=='vehicle_list' else ec
-                        if target not in ITEMS|{'maps','crew_perks'} or role in ('document','component_id_entry','vehicle_local_or_override'):continue
-                        if (ec,en,name.lower()) in old:continue
+                        if target not in ITEMS or (ec,en,name.lower()) in historical_names:continue
+                        if info[1]!='added':continue
                         task={'category':'resolve','identity':name,'target':target,'nation':en}
                         try:shape_task(task)
                         except ValueError:continue
                         self.add(db,member,task)
-                    if cat=='crew_perks':
-                        for r in source_dicts(pack,'data_definitions',gate):
-                            if r.get('member')==member and r.get('area')=='crew_perks':
-                                task=task_for('crew_perks',r['name'])
-                                if task:self.add(db,member,task)
-                    if cat in ('rules','equipment','consumables','crew_perks'):
-                        self.add(db,member,{'category':'rules','identity':'global'})
-                        db.execute("UPDATE members SET note=? WHERE member=?",('Rule/effect semantics require field-specific verification',member))
-                    if cat=='maps':
-                        db.execute("UPDATE members SET note=? WHERE member=?",('Map geometry is not supplied by arena definitions',member))
-                    if not db.execute('SELECT 1 FROM dependencies WHERE member=?',(member,)).fetchone():
-                        db.execute("UPDATE members SET note=? WHERE member=?",('No verified native identity for this definition',member))
-                # Historical module links capture dependencies which are not
-                # represented in a single file relationship.
-                by_module={}
-                for member,key,raw in db.execute('SELECT d.member,t.key,t.request FROM dependencies d JOIN tasks t ON t.key=d.task'):
-                    task=json.loads(raw)
-                    if task['category'] in ('chassis','turrets','guns','engines','radios','ammunition'):
-                        by_module.setdefault((task['category'],int(task['identity'])),set()).add(member)
-                for r in source_dicts(pack,'module_links',gate):
-                    for member in by_module.get((r['category'],r['module_id']),()):
-                        self.add(db,member,{'category':'vehicle_context','identity':str(r['vehicle_id'])})
-                # Configuration and fitting requests are expanded from the
-                # current game's actual module pools and item identities as
-                # replies arrive. This also covers newly introduced items.
+                for member in unresolved:
+                    db.execute('UPDATE members SET note=? WHERE member=?',('Unmapped or removed fields require specific review; no blanket collection',member))
+                # All existing calculated combinations and fitting profiles are
+                # reused. Affected calculations not established by the file
+                # remain flagged for specific review, not a Cartesian rebuild.
+                for rid,values in changed.items():
+                    for member,fid,field,old,new in values:
+                        if field not in ('price','base_price','userString','description','icon','shortDescription','longDescription','shortDescriptionSpecial','longDescriptionSpecial','id','level'):
+                            db.execute("UPDATE members SET note=CASE WHEN note='' THEN ? ELSE note END WHERE member=?",('Changed field may affect calculated values; refresh only when needed',member))
+                self.log.normal('Catalogue','REFERENCE_FIELD_COMPARISON',f'Changed fields={len(seen_fields)}; direct native updates={len(directly_applied)}; review files={len(unresolved)}')
                 gate.check(force=True)
                 if self.catalogue.sha!=sha or version_digest(game)!=state['version_sha256']:raise ValueError('Reference source changed while reconciling')
                 db.executemany('INSERT INTO meta VALUES(?,?)',dict(schema=str(SCHEMA),catalogue=sha,game=str(game),version_hash=state['version_sha256'],patch=state['summary']['game_patch']).items())
@@ -240,15 +283,7 @@ class Reconciler:
                     if data.get('vehicle_id')!=int(task['identity']) or not isinstance(data.get('catalogue'),dict) or not isinstance(data.get('context'),dict) or not isinstance(data.get('configurations'),list):raise ValueError('Wrong vehicle response')
                     deps=db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall()
                     if (data['catalogue'].get('identity') or {}).get('intCD',{}).get('value')!=int(task['identity']) or data['context'].get('vehicle_id')!=int(task['identity']):raise ValueError('Wrong native vehicle identity')
-                    for m in data['configurations']:
-                        child={'category':'configurations','identity':task['identity'],'modules':m};shape_task(child)
-                        for (member,) in deps:self.add(db,member,child)
-                    fits=data.get('fitting_items',[])
-                    if not isinstance(fits,list):raise ValueError('Invalid fitting identities')
-                    for fit in fits:
-                        if not isinstance(fit,list) or len(fit)!=2:raise ValueError('Invalid fitting identity')
-                        child={'category':'fitting','identity':task['identity'],'item_category':fit[0],'item_id':fit[1]};shape_task(child)
-                        for (member,) in deps:self.add(db,member,child)
+                    # The pre-filled database already holds configurations and fitting.
                 elif task['category']=='resolve':
                     ids=data.get('identities')
                     if not isinstance(ids,list) or not ids or len(ids)!=len(set(ids)) or (task['target']!='maps' and len(ids)!=1):raise ValueError('Unresolved native identity')
@@ -262,13 +297,6 @@ class Reconciler:
                     if data.get('vehicle_id')!=int(task['identity']) or data.get('item_id')!=task['item_id'] or data.get('category')!=task['item_category']:raise ValueError('Wrong fitting response')
                 elif task['category'] in ITEMS:
                     if (data.get('identity') or {}).get('intCD',{}).get('value')!=int(task['identity']):raise ValueError('Wrong item response')
-                    if task['category'] in ('equipment','consumables'):
-                        vids=data.get('fitting_vehicles',[])
-                        if not isinstance(vids,list) or not all(positive(vid) for vid in vids):raise ValueError('Invalid fitting vehicle IDs')
-                        deps=db.execute('SELECT member FROM dependencies WHERE task=?',(item['key'],)).fetchall()
-                        for vid in vids:
-                            child={'category':'fitting','identity':str(vid),'item_category':task['category'],'item_id':int(task['identity'])}
-                            for (member,) in deps:self.add(db,member,child)
                 elif task['category']=='maps':
                     if data.get('map_id')!=int(task['identity']):raise ValueError('Wrong map response')
                 elif task['category']=='crew_perks':
@@ -365,19 +393,34 @@ class Reconciler:
             try:
                 if not self.active(db,Path(meta['game'])):return {'quality':'stale','records':[]}
             except (OSError,ValueError):return {'quality':'stale','records':[]}
+            if category=='field_changes':
+                return {'quality':'file_observed','records':[dict(id=i,record_id=rid,field=f,path=p,old=json.loads(o),new=json.loads(n) if n is not None else None,status=s) for i,rid,f,p,o,n,s in db.execute('SELECT id,record_id,field,path,old_value,new_value,status FROM field_changes WHERE member=? ORDER BY id LIMIT ? OFFSET ?',(identity,limit,offset))]}
             if category=='file':
                 m=db.execute('SELECT sha,change_type,category,nation,note FROM members WHERE member=?',(identity,)).fetchone()
                 if m is None:return {'quality':'historical_or_unknown','records':[]}
                 fields=[dict(path=p,category=c,nation=n,name=name,owner=o,local_id=i,role=r,fields=json.loads(v)) for p,c,n,name,o,i,r,v in db.execute('SELECT path,category,nation,name,owner,local_id,role,fields FROM entities WHERE member=? ORDER BY path,category LIMIT ? OFFSET ?',(identity,limit,offset))]
                 return dict(quality='file_observed',sha256=m[0],change=m[1],category=m[2],nation=m[3],note=m[4],records=fields)
-            requested='vehicle_context' if category in ('vehicles','research') else category
+            requested='vehicle_context' if category=='research' else category
             result=[dict(request=json.loads(r),quality=s,data=json.loads(v) if v is not None else None,error=e) for r,s,v,e in db.execute("SELECT request,status,result,error FROM tasks WHERE json_extract(request,'$.category')=? AND json_extract(request,'$.identity')=? ORDER BY key LIMIT ? OFFSET ?",(requested,identity,limit,offset))]
+            if not result and category=='vehicles':
+                result=[dict(request=json.loads(r),quality=s,data=json.loads(v).get('catalogue') if v is not None and json.loads(v) is not None else None,error=e) for r,s,v,e in db.execute("SELECT request,status,result,error FROM tasks WHERE json_extract(request,'$.category')='vehicle_context' AND json_extract(request,'$.identity')=? ORDER BY key LIMIT ? OFFSET ?",(identity,limit,offset))]
             if result:
                 if category=='research':
                     for row in result:
                         if row['data'] is not None:row['data']=row['data'].get('research_edges')
                 if category=='vehicles':
                     for row in result:
-                        if row['data'] is not None:row['data']=row['data'].get('catalogue')
+                        if row['data'] is not None and 'catalogue' in row['data']:row['data']=row['data']['catalogue']
                 return {'quality':'current_observations','records':result}
-            return self.historical_native(category,identity,limit,offset)
+            original=self.historical_native(category,identity,limit,offset)
+            updates=list(db.execute('SELECT accessor,value FROM fact_updates WHERE category=? AND identity=?',(category,identity)))
+            if updates:
+                for row in original['records']:
+                    data=row.get('data')
+                    if isinstance(data,dict):
+                        for accessor,encoded in updates:
+                            field=accessor.split('.')[-1];descriptor=data.get('descriptor')
+                            if isinstance(descriptor,dict) and field in descriptor:descriptor[field]={'value':json.loads(encoded),'status':'file_reconciled'}
+                        row['quality']='file_reconciled_with_baseline'
+                original['quality']='file_reconciled_with_baseline'
+            return original
