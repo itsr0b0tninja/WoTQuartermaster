@@ -1,5 +1,5 @@
-"""Inventory 0.1.0 — shared account stock, item details and optional Garage views."""
-import json,time
+"""Inventory 0.1.1 — shared account stock, item details and optional Garage views."""
+import json,time,re,html
 from concurrent.futures import CancelledError
 from queue import Full
 from PySide6.QtCore import Qt,QTimer
@@ -10,13 +10,21 @@ from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QLabel,QComboBox,
 GROUPS=['Overview','Equipment','Ammunition','Consumables','Directives','Personal reserves','Vehicle modules','Crew items','Customisation','Other']
 def label(value=''):
     w=QLabel(value);w.setWordWrap(True);w.setTextFormat(Qt.TextFormat.PlainText);return w
+def plain_description(value):
+    if not isinstance(value,str):return ''
+    return html.unescape(re.sub(r'<[^>]*>','',value)).strip()
 def display(v):
     if v is None:return 'Unknown'
     if isinstance(v,bool):return 'Yes' if v else 'No'
     if isinstance(v,(int,float)):return f'{v:,g}' if isinstance(v,float) else f'{v:,}'
-    if isinstance(v,dict):return ', '.join(str(k)+': '+display(x) for k,x in v.items()) or 'None reported'
+    if isinstance(v,dict):return ', '.join(field_label(k)+': '+display(x) for k,x in v.items()) or 'None reported'
     if isinstance(v,list):return ', '.join(display(x) for x in v) or 'None reported'
     return str(v)
+def field_label(k):
+    value=str(k)
+    labels={'resourceType':'Resource type','isPercentage':'Percentage effect','targetType':'Target type','piercingPower':'Penetration','cooldown':'Cooldown','isForSale':'Can be sold','isRemovable':'Removable','effectTime':'Duration','effectValue':'Effect'}
+    return labels.get(value,re.sub(r'(?<=[a-z0-9])(?=[A-Z])',' ',value).replace('_',' ').capitalize())
+def mounted_text(row):return 'N/A' if row.get('mounted_applicable') is False else row.get('mounted')
 def money(v):
     if not isinstance(v,dict):return 'Unknown'
     names={'credits':'credits','gold':'gold','crystal':'bonds','eventCoin':'event coins','bpcoin':'Battle Pass points','equipCoin':'equipment components'}
@@ -57,22 +65,31 @@ def details_text(row,ref=None):
     if not row:return 'Select an item to see its details.'
     d=ref or {};out=[d.get('name') or row['name'],'Native identity: '+str(row['id']),'Category: '+row['group'],
        'Depot stock: '+display(row.get('depot'))+' ('+row.get('stock_quality','missing')+')',
-       'Mounted / loaded: '+display(row.get('mounted'))+(' (reported; may be incomplete)' if not row.get('mounted_complete') else ''),
+       'Mounted / loaded: '+display(mounted_text(row))+(' (reported; may be incomplete)' if not row.get('mounted_complete') else ''),
        'Total observed units: '+display(row.get('total')),
        'Account purchase quote: '+money(row.get('buy')),'Account resale quote: '+money(row.get('sell')),
        'Account quote quality: '+row.get('price_quality','missing')]
-    if row.get('reserve'):out+=['','Reported reserve details:',display(row['reserve'])]
+    presentation=row.get('presentation') or row.get('reserve') or {}
+    desc=plain_description(presentation.get('description'))
+    if desc:out+=['','Game-reported description:',desc]
+    if row.get('reserve'):
+        reserve=row['reserve'];resource=reserve.get('resource')
+        duration=reserve.get('duration_seconds')
+        if type(duration) in (int,float) and duration>0:out+=['Duration: '+display(duration/60)+' minutes']
+        if isinstance(resource,dict) and resource.get('isPercentage') is True and type(resource.get('value')) in (int,float):out+=['Reported effect: '+display(resource['value'])+'%']
     if row.get('vehicles'):
         out+=['','Mounted / loaded on:']+[str(v['vehicle'])+' · slot '+str(v['slot'])+' · '+display(v['count']) for v in row['vehicles']]
     if ref is None:out+=['','Reference details loading or not available.']
     else:
-        out+=['','Reference quality: '+d.get('quality','missing'),str(d.get('description') or 'Description unavailable'),
+        out+=['','Reference quality: '+d.get('quality','missing'),plain_description(d.get('description')) or ('See game-reported description above' if desc else 'Description unavailable'),
               'Reference base purchase: '+money(d.get('base_buy')),'Reference base resale: '+money(d.get('base_sell'))]
         if d.get('shot'):out+=['','Exact gun / shell reference ('+d.get('context_quality','unknown')+'):',display(d['shot'])]
         if d.get('context_shell'):out+=['','Contextual shell statistics:',display(d['context_shell'])]
         if d.get('kpi'):out+=['','Native effects (reported values; not calculated final bonuses):',display(d['kpi'])]
         for field in ('level_range','fields','rules'):
-            if d.get(field) is not None:out+=['',field.replace('_',' ').title()+':',display(d[field])]
+            value=d.get(field)
+            if isinstance(value,dict):value={k:v for k,v in value.items() if k not in ('name','userName','tags')}
+            if value:out+=['',field.replace('_',' ').title()+':',display(value)]
     return '\n'.join(out)
 
 class Detail(QWidget):
@@ -103,7 +120,7 @@ class Detail(QWidget):
             self.next_read=now+2
         if self.job is None and self.key and self.ref is None and now>=self.next_read:
             args=self.key[1]
-            if not self.row.get('reference') or not isinstance(args[1],int):
+            if (not self.row.get('reference') or not isinstance(args[1],int)) and not args[4]:
                 self.ref={'quality':'No matched reference definition'};self.text.setPlainText(details_text(self.row,self.ref));return
             try:self.job=(self.ctx.data_task('inventory_item_'+format(id(self),'x'),'core_data_inventory_reference',*args),self.key)
             except (RuntimeError,Full):self.next_read=now+2
@@ -167,7 +184,7 @@ class DepotPage(QWidget):
             return v.casefold() if isinstance(v,str) else v
         known=[r for r in rows if key(r) is not None];unknown=[r for r in rows if key(r) is None]
         known.sort(key=key,reverse=self.direction.currentIndex()==1);self.rows=known+unknown
-        data=[(r['name'],r['group'],r['depot'],r['mounted'],r['total'],r['stock_quality']) for r in self.rows]
+        data=[(r['name'],r['group'],r['depot'],mounted_text(r),r['total'],r['stock_quality']) for r in self.rows]
         token=(self.account,tuple(data))
         idx=next((i for i,r in enumerate(self.rows) if row_key(r)==self.selected),-1)
         if token!=self.token:self.token=token;fill(self.grid,data,idx)

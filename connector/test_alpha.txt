@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.10' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.11' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -113,6 +113,12 @@ reserve_items.shop.isSynced=lambda:True
 v.count=-1
 try:m.reserve_stock(reserve_items);raise AssertionError('Invalid reserve accepted')
 except ValueError:pass
+class NativePresentationFixture(object):
+    userName='Native item'
+    shortDescription='Native effect'
+    icon='../maps/icons/crewBooks/books/large/universalBook.png'
+assert m.presentation_row(NativePresentationFixture())=={'userName':'Native item','description':'Native effect','image_resource':'gui/maps/icons/crewBooks/books/large/universalBook.png'}
+assert 'image_resource' not in m.presentation_row(NativePresentationFixture(),lambda:'../maps/icons/crewBooks/../bad.png')
 print('CONNECTOR_INVENTORY_RESERVES_OK')
 
 # Native results are scoped to the personal avatar identity, never current

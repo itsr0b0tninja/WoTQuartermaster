@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.10'
+VERSION = '0.1.11'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -244,6 +244,26 @@ class Probe(object):
         return {name: self.get(prefix + '.' + name, lambda n=name: getattr(obj, n)) for name in names.split()}
 
 
+def presentation_row(item,icon_getter=None):
+    # Optional native UI definitions only: no additional catalogue scan.
+    row={}
+    for dest,attr in (('userName','userName'),('description','fullDescription'),('description','shortDescription'),('description','description')):
+        if dest in row:continue
+        try:
+            value=getattr(item,attr)
+            if isinstance(value,(text_type,bytes)) and value:row[dest]=plain(value)
+        except Exception:pass
+    try:
+        icon=icon_getter() if icon_getter else item.icon
+        if isinstance(icon,(text_type,bytes)):
+            icon=name_text(icon)
+            if icon.startswith('../maps/'):icon='gui/'+icon[3:]
+            if icon.startswith('img://'):icon=icon[6:]
+            if re.match(r'^gui/maps/(?:icons/(?:artefact|shell|optionalDevice|equipment|battleBooster|boosters|booster|crewBooks|recertification|demountKit|mentoring_license|customization|quests|library|crewSkins)|shop/(?:boosters|artefacts))/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.png$',icon):row['image_resource']=icon
+    except Exception:pass
+    return row
+
+
 def item_row(item, p, path):
     if item is None:
         return None
@@ -259,6 +279,10 @@ def item_row(item, p, path):
                 if icon.startswith('../maps/icons/'):icon='gui/'+icon[3:]
                 if re.match(r'^gui/maps/icons/(?:artefact|shell|optionalDevice|equipment|battleBooster)/[A-Za-z0-9_/-]+\.png$',icon):
                     row['image_resource']=icon
+    except Exception:pass
+    try:
+        if item.itemTypeName=='crewBook':row.update(presentation_row(item,lambda:item.getShopIcon('large')))
+        elif item.itemTypeName=='crewSkin':row.update(presentation_row(item))
     except Exception:pass
     return row
 
@@ -396,7 +420,13 @@ def reserve_stock(items):
         if not n:continue
         d=definitions[key];stock[key]=n
         details[key]={'resource':plain(getattr(d,'resource',None)),'target':plain(getattr(d,'target',None)),
-                      'state':plain(getattr(v,'state',None)),'finish_time':plain(getattr(v,'finishTime',None))}
+                      'state':plain(getattr(v,'state',None)),'finish_time':plain(getattr(v,'finishTime',None)),
+                      'duration_seconds':plain(getattr(d,'lifetime',None))}
+        try:
+            from gui.goodies.goodie_items import Booster
+            booster=Booster(key,d,None)
+            details[key].update(presentation_row(booster,lambda:booster.bigIcon))
+        except Exception:pass
     return {'stock':stock,'details':details}
 
 
@@ -430,6 +460,42 @@ def depot(items,p):
     reserves=p.get('personal_reserves',lambda:reserve_stock(items))
     out['PERSONAL_RESERVE']=reserves['stock'] if reserves is not None else None
     out['personal_reserve_details']=reserves['details'] if reserves is not None else None
+    # Optional presentation for owned specialist stock only. Keep the existing
+    # native type/id keys and quantity observations, even if UI lookup fails.
+    presentation={}
+    for cat in ('CREW_SKINS','DEMOUNT_KIT','RECERTIFICATION_FORM','MENTORING_LICENSE','CUSTOMIZATION'):
+        raw=out.get(cat)
+        if not isinstance(raw,dict):continue
+        rows={}
+        if cat=='CUSTOMIZATION':
+            try:
+                from items import makeIntCompactDescrByID
+                for group,entries in raw.items():
+                    if not isinstance(entries,dict):continue
+                    for key,quantities in entries.items():
+                        try:
+                            cd=makeIntCompactDescrByID('customizationItem',int(group),int(key))
+                            item=items.getItemByCD(cd)
+                            data=presentation_row(item)
+                            if data:rows[str(group)+':'+str(key)]=data
+                        except Exception:pass
+            except Exception:pass
+        else:
+            for key,n in raw.items():
+                if not isinstance(n,integer_types) or n<=0:continue
+                try:
+                    if cat=='CREW_SKINS':item=items.getItemByCD(int(key))
+                    else:
+                        from gui.goodies import goodie_items
+                        spec={'DEMOUNT_KIT':('demountKits','DemountKit'),'RECERTIFICATION_FORM':('recertificationForms','RecertificationForm'),'MENTORING_LICENSE':('mentoringLicenses','MentoringLicense')}[cat]
+                        definition=getattr(items.shop,spec[0]).get(int(key))
+                        if definition is None:continue
+                        item=getattr(goodie_items,spec[1])(int(key),definition,None)
+                    data=presentation_row(item)
+                    if data:rows[key]=data
+                except Exception:pass
+        if rows:presentation[cat]=rows
+    out['item_presentation']=presentation
     return out
 
 

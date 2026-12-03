@@ -202,7 +202,7 @@ class GarageData:
         paths.extend(('gui/maps/icons/vehicle/unique/normal_'+exact+'.png','gui/maps/icons/vehicle/'+stem+'.png','gui/maps/icons/vehicle/'+exact+'.png'))
         return self.local_image(paths,'vehicle-images',internal+'\0'+str(resource))
     def local_image(self,paths,namespace,identity):
-        if namespace not in ('vehicle-images','crew-images','inventory-images') or not paths or any(not re.fullmatch(r'gui/maps/icons/(?:vehicle|tankmen|artefact|shell|optionalDevice|equipment|battleBooster)/[A-Za-z0-9_/-]+\.png',p) for p in paths):return None
+        if namespace not in ('vehicle-images','crew-images','inventory-images') or not paths or any(not re.fullmatch(r'gui/maps/(?:icons/(?:vehicle|tankmen|artefact|shell|optionalDevice|equipment|battleBooster|boosters|booster|crewBooks|recertification|demountKit|mentoring_license|customization|quests|library|crewSkins)|shop/(?:boosters|artefacts))/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.png',p) for p in paths):return None
         from .foundation import Settings,game_candidate
         path=Settings(self.root).values['game_path']
         game=game_candidate(path) if path else None

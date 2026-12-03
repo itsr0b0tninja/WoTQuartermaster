@@ -3,7 +3,7 @@
 Account quantities, quotes and configuration come from one PlayerDB transaction.
 Reference definitions are resolved lazily, and never replace account observations.
 """
-import re, threading
+import re, threading, time, copy
 from .garage import obj, seq, positive, number, observed, config_row, context_module
 from .crew import choose
 
@@ -24,6 +24,9 @@ CATEGORIES = {
 GROUPS = ('Equipment','Ammunition','Consumables','Directives','Personal reserves','Vehicle modules','Crew items','Customisation','Other')
 LOADOUTS = {'optDevices':'OPTIONALDEVICE','shells':'SHELL','consumables':'EQUIPMENT','battleBoosters':'BATTLE_BOOSTER'}
 MODULES = {'gun':'GUN','turret':'TURRET','engine':'ENGINE','chassis':'CHASSIS','radio':'RADIO','fuelTank':'FUEL_TANK'}
+# These are consumed/activated, not mounted on vehicle loadouts.
+NON_MOUNTABLE = frozenset(('PERSONAL_RESERVE','CREW_BOOKS','DEMOUNT_KIT','RECERTIFICATION_FORM','MENTORING_LICENSE','LOOT_BOX'))
+ITEM_ICON = re.compile(r'gui/maps/(?:icons/(?:artefact|shell|optionalDevice|equipment|battleBooster|boosters|booster|crewBooks|recertification|demountKit|mentoring_license|customization|quests|library|crewSkins)|shop/(?:boosters|artefacts))/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.png')
 
 def count(v):
     return v if type(v) is int and v>=0 else None
@@ -59,6 +62,11 @@ def stock_rows(raw,cat):
         for group,items in raw.items():
             if isinstance(items,dict):
                 for key,n in items.items():
+                    # Native ITEMS[type][item][bound vehicle] = count.
+                    # Older captures may already contain a flattened count.
+                    if isinstance(n,dict):
+                        if any(count(x) is None for x in n.values()):valid=False;continue
+                        n=sum(n.values())
                     if count(n) is None:valid=False;continue
                     if n:result[str(group)+':'+str(key)]=n
             elif count(items) is not None:
@@ -94,6 +102,7 @@ class InventoryData:
     def __init__(self,player,catalogue,reconciler,garage):
         self.player,self.catalogue,self.reconciler,self.garage=player,catalogue,reconciler,garage
         self.lock=threading.RLock();self.cache={};self.generation=None
+        self.shell_cache={};self.shell_generation=None
 
     def snapshot(self,account=None,inventory_id=None):
         if inventory_id is not None and not positive(inventory_id):raise ValueError('Invalid vehicle identity')
@@ -164,7 +173,8 @@ class InventoryData:
             ids=set(counts[cat])|{mid for c,mid in mounted if c==cat}
             for mid in sorted(ids,key=str):
                 linked=mounted.get((cat,mid),[])
-                installed=sum(x['count'] for x in linked) if linked or complete[cat] else None
+                applicable=cat not in NON_MOUNTABLE
+                installed=sum(x['count'] for x in linked) if linked or complete[cat] else (0 if not applicable else None)
                 quantity=counts[cat].get(mid)
                 if quantity is None and quality[cat]=='verified':quantity=0
                 d=obj(obj(prices.get(cat)).get(str(mid)));item=obj(d.get('item'))
@@ -175,10 +185,14 @@ class InventoryData:
                 default=cat.replace('_',' ').title()+' '+str(mid)
                 name=item_name(item,linked[0]['name'] if linked else default)
                 reserve=obj(obj(reserve_data.get('details') if reserve_record else raw.get('personal_reserve_details')).get(str(mid))) if cat=='PERSONAL_RESERVE' else {}
-                if reserve:name='Personal reserve '+str(mid)
+                presentation=obj(obj(obj(raw.get('item_presentation')).get(cat)).get(str(mid)))
+                if reserve:presentation=reserve
+                if presentation:name=item_name(presentation,name)
+                if not isinstance(name,str) or not name.strip():name=default
+                icon=item.get('image_resource') or presentation.get('image_resource') or (linked[0].get('image_resource') if linked else None)
                 rows.append(dict(category=cat,group=group,reference=reference,id=mid,name=name,depot=quantity,mounted=installed,
-                                 mounted_complete=complete[cat],total=quantity+installed if quantity is not None and installed is not None and complete[cat] and quality[cat]=='verified' else None,
-                                 stock_quality=quality[cat],price_quality=price_quality,buy=money(item.get('buy')),default_buy=money(item.get('default_buy')),sell=money(item.get('sell')),vehicles=linked,reserve=reserve,image_resource=item.get('image_resource') or (linked[0].get('image_resource') if linked else None)))
+                                 mounted_applicable=applicable,mounted_complete=complete[cat] or not applicable,total=quantity+installed if quantity is not None and installed is not None and (complete[cat] or not applicable) and quality[cat]=='verified' else None,
+                                 stock_quality=quality[cat],price_quality=price_quality,buy=money(item.get('buy')),default_buy=money(item.get('default_buy')),sell=money(item.get('sell')),vehicles=linked,reserve=reserve,presentation=presentation or {k:item[k] for k in ('description',) if k in item},image_resource=icon))
         rows.sort(key=lambda r:(r['group'],r['name'].casefold(),str(r['id'])))
         totals=quote_sum(rows,'depot','sell','price_quality')
         totals['complete']=not totals['unvalued_rows'] and all(q=='verified' for q in quality.values())
@@ -207,9 +221,9 @@ class InventoryData:
                     depot_value=totals,mounted_value=mounted_totals,reference_token=(self.catalogue.sha,repr(self.reconciler.status())))
 
     def reference(self,category,mid,tank=None,gun=None,turret=None,image_resource=None):
-        if category not in CATEGORIES or not positive(mid):return {'quality':'unavailable'}
+        if category not in CATEGORIES:return {'quality':'unavailable'}
         cat=CATEGORIES[category][1]
-        if not cat:return {'quality':'unavailable'}
+        if not cat or not positive(mid):return {'quality':'missing','image':self.item_image(mid,image_resource)}
         with self.catalogue.lock,self.lock:
             generation=(self.catalogue.sha,repr(self.reconciler.status()))
             if generation!=self.generation:self.cache.clear();self.generation=generation
@@ -218,7 +232,7 @@ class InventoryData:
             else:
                 data,q=self.garage.native(cat,mid)
                 ident=obj(data.get('identity'))
-                if observed(ident.get('intCD'))!=mid:return {'quality':'missing','id':mid}
+                if observed(ident.get('intCD'))!=mid:return {'quality':'missing','id':mid,'image':self.item_image(mid,image_resource)}
                 desc=obj(data.get('descriptor'));rules=obj(data.get('rules'))
                 fields={k:observed(v) for k,v in desc.items() if observed(v) is not None}
                 rules={k:observed(v) for k,v in rules.items() if observed(v) is not None}
@@ -229,26 +243,46 @@ class InventoryData:
                 if len(self.cache)>=128:self.cache.pop(next(iter(self.cache)))
                 self.cache[key]=dict(result)
             if category=='SHELL' and positive(tank) and positive(gun) and positive(turret):
-                context,cq=self.garage.native('vehicle_context',tank)
-                if context.get('vehicle_id')==tank:
-                    mounted=context_module(context,'gun',gun,turret)
-                    shots=[x for x in seq(mounted.get('shots')) if obj(x).get('shell_id')==mid]
-                    if len(shots)==1:
-                        result['shot']={k:observed(v) for k,v in obj(shots[0].get('shot')).items() if observed(v) is not None}
-                        result['context_shell']={k:observed(v) for k,v in obj(shots[0].get('shell')).items() if observed(v) is not None}
-                        result['context_quality']=cq
-        result['image']=self.garage.local_image([image_resource],'inventory-images',str(mid)+'\0'+image_resource) if isinstance(image_resource,str) and re.fullmatch(r'gui/maps/icons/(?:artefact|shell|optionalDevice|equipment|battleBooster)/[A-Za-z0-9_/-]+\.png',image_resource) else None
+                shots,cq=self.shell_context(tank,gun,turret)
+                matches=[x for x in shots if obj(x).get('shell_id')==mid]
+                if len(matches)==1:
+                    result['shot']={k:observed(v) for k,v in obj(matches[0].get('shot')).items() if observed(v) is not None}
+                    result['context_shell']={k:observed(v) for k,v in obj(matches[0].get('shell')).items() if observed(v) is not None}
+                    result['context_quality']=cq
+        result['image']=self.item_image(mid,image_resource)
         return result
+
+    def item_image(self,mid,resource):
+        return self.garage.local_image([resource],'inventory-images',str(mid)+'\0'+resource) if isinstance(resource,str) and ITEM_ICON.fullmatch(resource) else None
+
+    def shell_context(self,tank,gun,turret):
+        # Cache only the small exact gun/turret projection, not entire vehicle records.
+        # Bound age and size, and fence by reference generation and game version.
+        from .foundation import Settings
+        from pathlib import Path
+        with self.catalogue.lock,self.lock:
+            game=Settings(self.garage.root).values['game_path'];version=Path(game)/'version.xml' if game else None
+            try:marker=version.stat().st_mtime_ns if version else None
+            except OSError:marker=None
+            generation=(self.catalogue.sha,repr(self.reconciler.status()),game,marker)
+            if generation!=self.shell_generation:self.shell_cache.clear();self.shell_generation=generation
+            key=(tank,gun,turret);now=time.monotonic();cached=self.shell_cache.get(key)
+            if cached and now-cached[0]<120:return copy.deepcopy(cached[1])
+            ctx,q=self.garage.native('vehicle_context',tank)
+            if ctx.get('vehicle_id')!=tank:return [],'unavailable'
+            shots=seq(context_module(ctx,'gun',gun,turret).get('shots'))
+            value=(shots,q)
+            if shots and q not in ('stale','unavailable','not_reconciled'):
+                if len(self.shell_cache)>=32:self.shell_cache.pop(next(iter(self.shell_cache)))
+                self.shell_cache[key]=(now,copy.deepcopy(value))
+            return value
 
     def fit(self,tank,category,gun=None,turret=None):
         if not positive(tank) or category not in ('OPTIONALDEVICE','EQUIPMENT','SHELL'):raise ValueError('Invalid fitting request')
         if category=='SHELL':
             if not positive(gun) or not positive(turret):return {'quality':'unavailable','items':{}}
-            with self.catalogue.lock:
-                ctx,q=self.garage.native('vehicle_context',tank)
-                if ctx.get('vehicle_id')!=tank:return {'quality':'unavailable','items':{}}
-                g=context_module(ctx,'gun',gun,turret)
-                return dict(quality=q,items={x['shell_id']:[dict(slot=i,allowed=True)] for i,x in enumerate(seq(g.get('shots'))) if isinstance(x,dict) and positive(x.get('shell_id'))})
+            shots,q=self.shell_context(tank,gun,turret)
+            return dict(quality=q,items={x['shell_id']:[dict(slot=i,allowed=True)] for i,x in enumerate(shots) if isinstance(x,dict) and positive(x.get('shell_id'))})
         # Existing compact fit profiles are historical native stock-vehicle
         # observations. Never describe them as verified current configuration.
         with self.catalogue.lock:

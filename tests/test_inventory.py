@@ -50,8 +50,30 @@ class InventoryTests(unittest.TestCase):
         self.assertNotIn(('EQUIPMENT',401),r);self.assertEqual(r['BATTLE_BOOSTER',401]['total'],4)
         self.assertEqual(r['CUSTOMIZATION','3:22']['depot'],2)
         self.assertEqual(r['PERSONAL_RESERVE',10]['depot'],2)
+        self.assertEqual(r['PERSONAL_RESERVE',10]['total'],2)
+        self.assertFalse(r['PERSONAL_RESERVE',10]['mounted_applicable'])
         self.assertEqual(s['stock_quality']['LOOT_BOX'],'unavailable')
         self.assertEqual(s['vehicles'][7]['slots']['OPTIONALDEVICE'][1]['status'],'Empty')
+    def test_specialist_stock_and_bound_customisation(self):
+        raw=dict(self.raw,CUSTOMIZATION={'3':{'22':{'0':2,'123':4},'23':{'0':'bad'}}},CREW_BOOKS={'111':3},item_presentation={'CUSTOMIZATION':{'3:22':{'userName':'Native style'}}})
+        self.db.write(self.a,self.db.revision(self.a),[('depot','stock',raw,'verified')])
+        r=self.rows();self.assertEqual(r['CUSTOMIZATION','3:22']['depot'],6)
+        self.assertEqual(r['CUSTOMIZATION','3:22']['stock_quality'],'unverified')
+        self.assertEqual(r['CUSTOMIZATION','3:22']['name'],'Native style')
+        self.assertIsNone(r['CUSTOMIZATION','3:22']['total'])
+        self.assertEqual(r['CREW_BOOKS',111]['total'],3)
+        self.assertFalse(r['CREW_BOOKS',111]['mounted_applicable'])
+    def test_exact_shell_projection_cache(self):
+        from unittest.mock import patch
+        with patch.object(self.g,'native',wraps=self.g.native) as native:
+            self.assertIn(201,self.service.fit(1,'SHELL',4,3)['items'])
+            self.assertIn(201,self.service.fit(1,'SHELL',4,3)['items'])
+            self.assertEqual(native.call_count,1)
+            self.assertEqual(self.service.fit(1,'SHELL',999,3)['items'],{})
+            self.assertEqual(native.call_count,2)
+            self.cat.sha='new-reference'
+            self.assertIn(201,self.service.fit(1,'SHELL',4,3)['items'])
+            self.assertEqual(native.call_count,3)
     def test_prices_and_replacement_currencies(self):
         s=self.service.snapshot();self.assertEqual(s['depot_value']['currencies'],{'credits':890})
         self.assertFalse(s['depot_value']['complete'])
