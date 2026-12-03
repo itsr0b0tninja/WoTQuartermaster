@@ -10,8 +10,8 @@ from .backups import unsafe
 from . import updater
 from .battle_inbox import BattleInbox
 
-VERSION='0.1.8'
-SUPPORTED_VERSIONS={'0.1.5','0.1.6','0.1.7',VERSION}
+VERSION='0.1.9'
+SUPPORTED_VERSIONS={'0.1.5','0.1.6','0.1.7','0.1.8',VERSION}
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -65,6 +65,31 @@ def checked_section(name,section,now):
     if now-stamp>SECTION_AGE:return 'stale',None,errors
     return status,data,errors
 
+def checked_performance(sample,rows,now):
+    # Additional optional observation, independent of the ten required account sections.
+    if sample is None:return None
+    if not isinstance(sample,dict) or set(sample)!={'status','data','errors'}:raise ValueError('Invalid configured observation')
+    status=sample['status'];v=sample['data'];errors=checked_errors(sample['errors'])
+    fields={'inventory_id','vehicle_id','setup','parameters','physics','clip','yaw_limits','sampled_at'}
+    if status not in ('ok','partial','unavailable') or not isinstance(v,dict) or set(v)!=fields:raise ValueError('Invalid configured payload')
+    inv,tank=v['inventory_id'],v['vehicle_id']
+    if not positive(inv) or not positive(tank) or not any(r.get('inventory_id')==inv and r.get('tank_id')==tank for r in rows or []):raise ValueError('Configured vehicle not in account inventory')
+    stamp=v['sampled_at']
+    if type(stamp) not in (int,float) or not math.isfinite(stamp) or not -5<=now-stamp<=90:raise ValueError('Invalid configured sample age')
+    setup=v['setup'];required={'modules','optDevices','shells','shells_layout','consumables','battleBoosters','crew_slots'}
+    if not isinstance(setup,dict) or set(setup)!=required:raise ValueError('Invalid configured setup')
+    if setup['modules'] is not None and not isinstance(setup['modules'],dict):raise ValueError('Invalid configured modules')
+    if any(setup[k] is not None and not isinstance(setup[k],list) for k in required-{'modules'}):raise ValueError('Invalid configured slots')
+    params=v['parameters']
+    if params is not None and not isinstance(params,dict):raise ValueError('Invalid parameters')
+    if status=='ok' and (errors or not params or any(x is None for x in setup.values())):raise ValueError('Invalid complete configured sample')
+    if status=='partial' and (not errors or not params):raise ValueError('Invalid partial configured sample')
+    if status=='unavailable' and params:raise ValueError('Invalid unavailable configured sample')
+    if not isinstance(v['physics'],dict) or not isinstance(v['yaw_limits'],dict):raise ValueError('Invalid configured physics')
+    if len(json.dumps(v,ensure_ascii=True,allow_nan=False))>65536:raise ValueError('Configured sample too large')
+    return inv,status,v
+
+
 def read_bytes(p,limit=MAX):
     if unsafe(p) or not p.is_file():raise ValueError('Expected regular local file')
     with p.open('rb') as f:b=f.read(limit+1)
@@ -116,7 +141,7 @@ class Connector:
     def __init__(self,root,player,log,reconciler=None):
         self.root=Path(root);self.player=player;self.log=log;self.reconciler=reconciler
         self.folder=self.root/'cache'/'connector';self.meta=self.root/'components'/'connector.json'
-        self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None;self.last_coverage=None
+        self.scope=None;self.last=None;self.state=None;self.retired=set();self.last_digest=None;self.last_coverage=None;self.last_performance_issue=None
         self.battle_inbox=BattleInbox(self.root,self.player,self.log)
     def metadata(self):
         if not self.meta.exists():return None
@@ -167,7 +192,7 @@ class Connector:
     def disconnect(self):
         with self.player.lock:
             if self.scope==self.player.active:self.player.active=None
-        self.scope=None;self.last_coverage=None
+        self.scope=None;self.last_coverage=None;self.last_performance_issue=None
     def report(self,state,**kw):
         if state!=self.state:
             self.log.normal('Connector','CONNECTION_STATE',state,component_version=VERSION)
@@ -216,7 +241,7 @@ class Connector:
         balances={k:data.get(k) for k in ('credits','gold','bonds','free_xp')}
         if any(v is not None and not amount(v) for v in balances.values()):raise ValueError('Invalid balances')
         selected=data.get('selected_tank')
-        if selected is not None and (not isinstance(selected,dict) or not positive(selected.get('tank_id'))):raise ValueError('Invalid selected vehicle')
+        if selected is not None and (not isinstance(selected,dict) or not positive(selected.get('tank_id')) or ('inventory_id' in selected and not positive(selected['inventory_id']))):raise ValueError('Invalid selected vehicle')
         rows=data.get('garage')
         if rows is not None:
             if not isinstance(rows,list) or len(rows)>5000:raise ValueError('Invalid garage')
@@ -247,6 +272,12 @@ class Connector:
             # Preserve required depot record shape, including explicit unknown;
             # an unavailable quantity must never be interpreted as empty stock.
 
+        perf=None;perf_issue=None
+        try:perf=checked_performance(data.get('garage_performance'),rows,now)
+        except (ValueError,TypeError,KeyError) as exc:perf_issue=str(exc)
+        if perf_issue!=self.last_performance_issue:
+            if perf_issue:self.log.debug('Connector','GARAGE_SAMPLE_REJECTED',perf_issue)
+            self.last_performance_issue=perf_issue
         if cancel.is_set():return self.report('Collection cancelled')
         if self.scope is None or (self.scope.region,self.scope.account,self.scope.session)!=(m['region'],key,s['session']):
             self.scope=self.player.activate(m['region'],key,s['session']);self.last_coverage=None
@@ -298,6 +329,16 @@ class Connector:
             for name,(kind,k,_) in SECTIONS.items():
                 status,value,_=parsed.get(name,('pending',None,{}))
                 capture(kind,k,value,status)
+        if perf is not None:
+            inv,status,value=perf;k='performance.'+str(inv)
+            previous=self.player.read(self.scope,'garage',k+('.partial' if status=='partial' else ''))
+            old=previous['value'] if previous and isinstance(previous['value'],dict) else {}
+            quality='unverified' if status=='partial' else 'verified'
+            # Keep sample age current without rewriting identical statistics every five seconds.
+            identical=previous and previous['quality']==quality and {x:y for x,y in old.items() if x!='sampled_at'}=={x:y for x,y in value.items() if x!='sampled_at'} and 0<=value['sampled_at']-old.get('sampled_at',0)<60
+            if not identical:
+                capture('garage',k,value if status!='unavailable' else None,status)
+                if status!='unavailable' and (not old or {x:y for x,y in old.items() if x!='sampled_at'}!={x:y for x,y in value.items() if x!='sampled_at'}):self.log.debug('Connector','GARAGE_PERFORMANCE_SAVED','Configured vehicle sample received; '+status)
         # The coverage record changes only on status/field failure transitions.
         detail=['%s.%s: %s (%d)'%(section,field,err,count) for (section,field,err),count in sorted(diagnostics.items())]
         safe_detail=detail[:64]
@@ -320,7 +361,7 @@ class Connector:
             self.last_coverage=health
         battle_summary=self.battle_inbox.collect(self.scope,m,data.get('battle_collection'),cancel,now)
         self.last=(*marker,s['revision']);self.last_digest=digest
-        if self.reconciler is not None and m['version']==VERSION:
+        if self.reconciler is not None and m['version'] in ('0.1.8',VERSION):
             try:self.reconciler.exchange(self.folder,game,m,s,now,cancel)
             except Exception as exc:self.log.error('Catalogue','REFERENCE_EXCHANGE_DEFERRED','Targeted game request deferred; account collection retained',exception=exc)
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())

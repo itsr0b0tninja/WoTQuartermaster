@@ -22,6 +22,15 @@ class ConnectorTests(unittest.TestCase):
     def poll(self):
         (self.c.folder/'connector.json').write_text(json.dumps(self.s))
         return self.c.poll(str(self.game),self.cancel,self.now)
+    def test_garage_optional_performance_isolated_and_preserved(self):
+        from test_garage import config,performance
+        c=config(1,2);sample=performance(c,self.now)
+        self.s['data']['garage_performance']=dict(status='ok',data=sample,errors={})
+        self.poll();a=self.db.active;self.assertEqual(self.db.read(a,'garage','performance.1')['value']['vehicle_id'],2)
+        self.s['revision']+=1;sample['vehicle_id']=999
+        self.assertIn('Connected',self.poll()['state']);self.assertEqual(self.db.read(a,'garage','performance.1')['value']['vehicle_id'],2)
+        self.s['revision']+=1;sample['vehicle_id']=2;sample['sampled_at']=self.now-180
+        self.assertIn('Connected',self.poll()['state']);self.assertEqual(self.db.read(a,'garage','performance.1')['value']['vehicle_id'],2)
     def test_sync_and_idempotence(self):
         self.assertEqual(self.poll()['state'],'Connected — garage')
         a=self.db.active;r=self.db.revision(a)

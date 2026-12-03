@@ -56,7 +56,7 @@ class ReconciliationTests(unittest.TestCase):
         self.assertEqual(self.check()['hashed'],0)
         self.log=Log();self.r=Reconciler(self.cat,self.log)
         self.folder=self.root/'cache'/'connector';self.folder.mkdir(parents=True,exist_ok=True)
-        self.meta=dict(version='0.1.8',installation='a'*32,region='eu',patch='2.4.2.1')
+        self.meta=dict(version='0.1.9',installation='a'*32,region='eu',patch='2.4.2.1')
         self.snap=dict(session='b'*32,account='c'*24,revision=1)
     def prepare(self):
         return self.r.prepare(str(self.game),self.cancel,closed=lambda:True)

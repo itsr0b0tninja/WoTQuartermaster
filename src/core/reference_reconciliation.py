@@ -613,7 +613,7 @@ class Reconciler:
         from .connector import read_bytes,obj,atomic_bytes
         if cancel.is_set() or not self.path.exists():return
         game=game_candidate(game)
-        if game is None or metadata['version'] not in ('0.1.8',):return
+        if game is None or metadata['version'] not in ('0.1.8','0.1.9'):return
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
             if not meta:return

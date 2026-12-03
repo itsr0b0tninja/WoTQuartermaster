@@ -15,7 +15,7 @@ try:
     c=m.Connector();c.cfg=(root,'eu','a'*32,'2.4.2.1')
     c.publish('garage',m.account_key(p),{'garage':m.garage(items)})
     with open(os.path.join(root,'connector.json')) as f:s=json.load(f)
-    assert s['connector_version']=='0.1.8' and s['data']['garage'][0]['tank_id']==2
+    assert s['connector_version']=='0.1.9' and s['data']['garage'][0]['tank_id']==2
     c.stop()
     with open(os.path.join(root,'connector.json')) as f:assert json.load(f)['status']=='stopped'
 finally:shutil.rmtree(root)
@@ -252,3 +252,25 @@ try:m.ref_task({'category':'execute','identity':'129'});raise AssertionError('Un
 except ValueError:pass
 assert m.ref_research({'type':{'unlocksDescrs':{'value':[[10,129,130],[20,131,[129,130]],['bad']]}}})[1]['prerequisites']==[129,130]
 print('CONNECTOR_REFERENCE_PROTOCOL_OK')
+
+# A bounded actual-vehicle sample, not a hypothetical or stock preview.
+v1=X();v1.invID=1;v1.intCD=2;v2=X();v2.invID=2;v2.intCD=3
+owned={1:v1,2:v2};it=X();it.inventory=X();it.inventory.isSynced=lambda:True;it.inventory.getInvIDsIterator=lambda:[1,2];it.getVehicle=lambda i:owned[i]
+for veh in (v1,v2):
+    veh.descriptor=X();veh.descriptor.physics=X();veh.descriptor.physics.terrainResistance=[1,2,3];veh.descriptor.gun=X();veh.descriptor.gun.clip=[1,0];veh.descriptor.gun.turretYawLimits=None
+    veh.crew=[]
+    for name in ('gun','turret','engine','chassis','radio','fuelTank'):
+        item=X();item.intCD=4;item.userName='Fixture';item.itemTypeID=4;setattr(veh,name,item)
+    for name in ('optDevices','shells','consumables','battleBoosters'):
+        slots=X();slots.installed=[];slots.layout=[];setattr(veh,name,slots)
+old=m.parameter_map
+try:
+    m.parameter_map=lambda veh,p,path:{'maxHealth':veh.intCD*100}
+    cycle=m.PerformanceCycle()
+    one=cycle.sample(it,'a',{'inventory_id':1});two=cycle.sample(it,'a',{'inventory_id':1})
+    assert one['status']=='ok' and one['data']['parameters']['maxHealth']==200 and one['data']['yaw_limits']=={'value':None,'status':'observed'}
+    assert two['data']['inventory_id']==2
+    assert cycle.sample(it,'b',{'inventory_id':1})['data']['inventory_id']==1
+    assert m.configured_sample(it,1)['data']['setup']==m.garage_setup(v1,m.Probe(),'configured_vehicle')
+finally:m.parameter_map=old
+print('CONNECTOR_GARAGE_PERFORMANCE_OK')

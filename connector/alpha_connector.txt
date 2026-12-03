@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.8'
+VERSION = '0.1.9'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -128,6 +128,10 @@ def collect(cache, current):
             tank = {'tank_id': number(veh.intCD),
                     'name': field(veh, 'userName', name_text, errors, 'tank_name'),
                     'tier': field(veh, 'level', number, errors, 'tank_tier')}
+            try:
+                inv=number(veh.invID)
+                if inv>0:tank['inventory_id']=inv
+            except Exception:pass # non-owned preview or unavailable inventory identity
             try:
                 tank['combat_xp'] = vehicle_xp(stats,veh)
             except Exception as exc:
@@ -279,6 +283,16 @@ def installed(veh, attr, p, path):
     return out
 
 
+def garage_setup(veh,p,path):
+    row={}
+    row['modules']={a:p.get(path+'.'+a, lambda a=a:item_row(getattr(veh,a),p,path+'.'+a)) for a in ('gun','turret','engine','chassis','radio','fuelTank')}
+    for a in ('optDevices','shells','consumables','battleBoosters'):
+        row[a]=p.get(path+'.'+a,lambda a=a:installed(veh,a,p,path+'.'+a))
+    row['crew_slots']=p.get(path+'.crew_slots',lambda:[{'slot':s,'crew_id':tm.invID if tm else None} for s,tm in veh.crew])
+    row['shells_layout']=p.get(path+'.shells_layout',lambda:[{'intCD':s.intCD,'count':s.count} for s in veh.shells.layout if s is not None])
+    return row
+
+
 def garage_rows(items, p):
     rows = []
     for inv_id in owned_ids(items):
@@ -287,13 +301,9 @@ def garage_rows(items, p):
             veh = items.getVehicle(inv_id)
             row = p.attrs(veh, 'intCD invID userName name level nationID type isElite isPremium isRented isPurchased isUnlocked isLocked', path)
             row['combat_xp'] = p.get(path+'.combat_xp', lambda: vehicle_xp(items.stats,veh))
-            row['modules'] = {a:p.get(path+'.'+a, lambda a=a:item_row(getattr(veh,a),p,path+'.'+a)) for a in ('gun','turret','engine','chassis','radio','fuelTank')}
-            for a in ('optDevices','shells','consumables','battleBoosters'):
-                row[a] = p.get(path+'.'+a, lambda a=a:installed(veh,a,p,path+'.'+a))
-            row['crew_slots'] = p.get(path+'.crew_slots', lambda:[{'slot':s,'crew_id':tm.invID if tm else None} for s,tm in veh.crew])
+            row.update(garage_setup(veh,p,path))
             row['unlock_edges'] = p.get(path+'.unlock_edges', lambda:veh.descriptor.type.unlocksDescrs)
             row['ammo_capacity'] = p.get(path+'.ammo_capacity', lambda:veh.descriptor.gun.maxAmmo)
-            row['shells_layout'] = p.get(path+'.shells_layout', lambda:[{'intCD':s.intCD,'count':s.count} for s in veh.shells.layout if s is not None])
             row['purchase_price'] = p.get(path+'.purchase_price', lambda:{k: getattr(veh.buyPrices.itemPrice.price,k) for k in ('credits','gold','crystal')})
             row['resale_price'] = p.get(path+'.resale_price', lambda:money_row(veh.sellPrices.itemPrice.price))
             row['personal_discount_price'] = p.get(path+'.personal_discount_price', lambda: None if veh.getPersonalDiscountPrice() is None else {k:getattr(veh.getPersonalDiscountPrice(),k) for k in ('credits','gold','crystal')})
@@ -520,6 +530,41 @@ def sample_section(items,entry):
         except Exception as exc:
             data=None;p.errors[label]=type(exc).__name__
     return dict(status='unavailable' if data is None else ('partial' if p.errors else 'ok'),data=data,errors=p.errors,sampled_at=time.time(),elapsed_ms=int((time.time()-start)*1000))
+
+def configured_sample(items,inv):
+    """One actual owned vehicle, never a stock preview or hypothetical fit."""
+    veh=items.getVehicle(inv)
+    if number(veh.invID)!=inv or inv<=0:raise Unavailable('Owned vehicle identity changed')
+    p=Probe();path='configured_vehicle'
+    setup=garage_setup(veh,p,path)
+    params=p.get(path+'.parameters',lambda:parameter_map(veh,p,path+'.parameters'))
+    physics={'terrainResistance':p.get(path+'.terrainResistance',lambda:veh.descriptor.physics.terrainResistance)}
+    clip=p.get(path+'.clip',lambda:veh.descriptor.gun.clip)
+    yaw=p.get(path+'.turretYawLimits',lambda:veh.descriptor.gun.turretYawLimits)
+    yaw={'value':yaw,'status':'unavailable' if path+'.turretYawLimits' in p.errors else 'observed'}
+    row=dict(inventory_id=inv,vehicle_id=number(veh.intCD),setup=setup,parameters=params,physics=physics,clip=clip,yaw_limits=yaw,sampled_at=time.time())
+    if len(json.dumps(row,ensure_ascii=True,allow_nan=False))>65536:raise ValueError('Configured sample too large')
+    status='unavailable' if not params else 'partial' if p.errors else 'ok'
+    return dict(status=status,data=row,errors=p.errors)
+
+
+class PerformanceCycle(object):
+    def __init__(self):self.reset()
+    def reset(self):self.account=None;self.cursor=0;self.selected_next=True
+    def sample(self,items,account,selected):
+        if account!=self.account:self.reset();self.account=account
+        if not items.inventory.isSynced():return None
+        ids=owned_ids(items)
+        if not ids:return None
+        preferred=selected.get('inventory_id') if isinstance(selected,dict) else None
+        others=[i for i in ids if i!=preferred]
+        if preferred in ids and (self.selected_next or not others):
+            inv=preferred;self.selected_next=False
+        else:
+            options=others or ids;inv=options[self.cursor%len(options)];self.cursor+=1;self.selected_next=True
+        try:return configured_sample(items,inv)
+        except Exception:return None
+
 
 class SectionCycle(object):
     def __init__(self):
@@ -1494,7 +1539,7 @@ class ReferenceRequests(object):
 
 class Connector(object):
     def __init__(self):
-        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle();self.battles=None;self.references=ReferenceRequests(self)
+        self.active=False;self.callback=None;self.cfg=None;self.session=uuid.uuid4().hex;self.revision=0;self.cycle=SectionCycle();self.performance=PerformanceCycle();self.battles=None;self.references=ReferenceRequests(self)
     def publish(self,status,account=None,data=None,errors=None):
         dest,region,token,version=self.cfg
         self.revision+=1
@@ -1507,16 +1552,19 @@ class Connector(object):
             from skeletons.gui.shared import IItemsCache
             from CurrentVehicle import g_currentVehicle
             if self.battles:self.battles.bind()
-            if not isPlayerAccount():self.cycle.reset();self.publish('outside_garage')
+            if not isPlayerAccount():self.cycle.reset();self.performance.reset();self.publish('outside_garage')
             else:
                 cache=dependency.instance(IItemsCache)
-                if cache is None or cache.waitForSync or not cache.isSynced():self.cycle.reset();self.publish('waiting_for_sync')
+                if cache is None or cache.waitForSync or not cache.isSynced():self.cycle.reset();self.performance.reset();self.publish('waiting_for_sync')
                 else:
                     key=account_key(BigWorld.player())
                     data,errors=collect(cache,g_currentVehicle)
                     try:data['garage']=garage(cache.items)
                     except Exception as exc:data['garage']=None;errors['garage']=type(exc).__name__
                     data['sections']=self.cycle.sample(cache.items,key)
+                    if self.references.active and not self.references.queued:
+                        try:data['garage_performance']=self.performance.sample(cache.items,key,data.get('selected_tank'))
+                        except Exception:pass # Optional bounded sample must not disrupt account or battle collection.
                     if self.battles:
                         try:self.battles.recover(key)
                         except Exception as exc:self.battles.fail(exc)
@@ -1524,7 +1572,7 @@ class Connector(object):
                     else:data['battle_collection']=dict(hooks=[],events=0,saved=0,recovered=0,errors=1,last_error='Unavailable')
                     self.publish('garage',key,data,errors)
         except Exception as exc:
-            self.cycle.reset()
+            self.cycle.reset();self.performance.reset()
             try:self.publish('error',errors={'collection':type(exc).__name__})
             except Exception:pass
             log('Collection failed: '+type(exc).__name__)
