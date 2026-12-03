@@ -101,7 +101,7 @@ class PlayerDB:
         with self.lock,self.connect() as db:
             r=db.execute('SELECT revision,quality,observed,payload FROM records WHERE region=? AND account=? AND kind=? AND key=?',(*self._check(scope),kind,identifier(key))).fetchone()
             return None if r is None else dict(revision=r[0],quality=r[1],observed=r[2],value=json.loads(r[3]))
-    def garage_snapshot(self,account=None,inventory_id=None,include_crew=False):
+    def garage_snapshot(self,account=None,inventory_id=None,include_crew=False,include_depot=False):
         """Coherent read-only garage snapshot; live identity always wins.
         Offline: explicit known saved account, last live account in this process,
         or sole saved account. Never arbitrarily select among multiple accounts.
@@ -128,6 +128,10 @@ class PlayerDB:
                 for kind,key in (('crew','roster'),('finance','crew_training_costs')):
                     for k,rev,quality,observed,raw in db.execute('SELECT key,revision,quality,observed,payload FROM records WHERE region=? AND account=? AND kind=? AND key IN (?,?)',(*ident,kind,key,key+'.partial')):
                         out['records'][kind+'/'+k]=dict(revision=rev,quality=quality,observed=observed,value=json.loads(raw))
+            if include_depot:
+                for key in ('stock','details','loot_boxes'):
+                    for k,rev,quality,observed,raw in db.execute('SELECT key,revision,quality,observed,payload FROM records WHERE region=? AND account=? AND kind=? AND key IN (?,?)',(*ident,'depot',key,key+'.partial')):
+                        out['records']['depot/'+k]=dict(revision=rev,quality=quality,observed=observed,value=json.loads(raw))
             for key,rev in db.execute("SELECT key,revision FROM records WHERE region=? AND account=? AND kind='garage' AND key LIKE 'performance.%'",ident):
                 parts=key.split('.')
                 if len(parts) in (2,3) and parts[1].isdigit():
@@ -222,6 +226,8 @@ class DataServices:
         self.garage=GarageData(root,self.player,self.catalogue,self.reconciler)
         from .crew import CrewData
         self.crew=CrewData(self.player,self.catalogue,self.reconciler,self.garage)
+        from .inventory import InventoryData
+        self.inventory=InventoryData(self.player,self.catalogue,self.reconciler,self.garage)
         self.player_summary=self.player.status()
         if self.player.error:log.error('Database','PLAYER_DB_FAILED','Player database unavailable; original preserved')
         else:log.normal('Database','PLAYER_DB_READY','Player database schema 1 available')
@@ -267,6 +273,8 @@ class DataServices:
         return result
     def read_service(self,name,*args,**kw):
         # No arbitrary SQL or caller-selected account. Absent data stays absent.
+        if name=='core_data_inventory_snapshot':return self.inventory.snapshot(*args,**kw)
+        if name=='core_data_inventory_reference':return self.inventory.reference(*args,**kw)
         if name=='core_data_crew_snapshot':return self.crew.snapshot(*args,**kw)
         if name=='core_data_crew_reference':return self.crew.reference(*args,**kw)
         if name=='core_data_garage_snapshot':return self.garage.snapshot(*args,**kw)
