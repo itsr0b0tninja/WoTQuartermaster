@@ -1,9 +1,6 @@
 name: Alpha Garage module test and build
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/alpha-garage-module.yml']
 permissions:
   contents: read
   actions: read
@@ -60,41 +57,3 @@ jobs:
             dist/garage.qmodule
             dist/garage.qmodule.sha256
           if-no-files-found: error
-  publish:
-    needs: garage
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-      - uses: actions/download-artifact@v4
-        with:
-          name: garage-module-0.1.1
-          path: dist
-      - name: Publish verified Garage package only
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag=module-garage-0.1.1
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          (cd dist && tr -d '\r' < garage.qmodule.sha256 | sha256sum -c -)
-          hash="$(sha256sum dist/garage.qmodule | cut -d' ' -f1)"
-          size="$(stat -c '%s' dist/garage.qmodule)"
-          python -c "import json; p=json.load(open('dist/garage.qmodule')); assert p['id']=='garage' and p['version']=='0.1.1'"
-          jq -e '.schema==2 and .components.desktop.version=="A-v0.3.0" and .components.desktop.sha256=="c698b38fa7988232a5d6567ba74f6630d83fb420e6173867755fcc57afee20db" and .components["module:garage"].version=="0.1.0" and .components["module:garage"].sha256=="82aa8fccbd1623b14721ed0fe5c5dc5bb0af83cb5a5434f0d1584e12aec649ff"' components.json
-          gh release create "$tag" dist/garage.qmodule dist/garage.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title 'Garage 0.1.1 — UI and selection improvements' --notes 'Dark table rows and headers, sorting in both directions, immediate vehicle heading, bounded cached details and obsolete request rejection. Compatible with A-v0.3.0; desktop, Connector and database schema unchanged. Live acceptance pending.' --prerelease --latest=false
-          gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern garage.qmodule --dir "$RUNNER_TEMP/verified-garage"
-          cmp dist/garage.qmodule "$RUNNER_TEMP/verified-garage/garage.qmodule"
-          jq --arg tag "$tag" --arg sha "$hash" --argjson size "$size" --arg url "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/$tag/garage.qmodule" '.components["module:garage"]={version:"0.1.1",asset:"garage.qmodule",release:$tag,url:$url,size:$size,sha256:$sha,min_core:"A-v0.3.0",max_core:"A-v0.3.4",player_schema:1,notes:"Dark tables, sorting and faster vehicle switching."}' components.json > components.next.json
-          mv components.next.json components.json
-          git config user.name github-actions[bot]
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add components.json
-          git commit -m 'Publish verified Garage 0.1.1 component manifest'
-          git push origin HEAD:main
-          echo "VERIFIED_GARAGE_PUBLISHED 0.1.1 $hash $size"
