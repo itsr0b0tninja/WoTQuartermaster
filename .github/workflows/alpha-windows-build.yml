@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.3.3 Research; exact destination identity and packed graph regression.
+# Approved A-v0.3.3 Research; verify new settings with new reader after old-helper upgrade.
 on:
   workflow_dispatch:
   push:

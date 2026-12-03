@@ -93,7 +93,11 @@ def main():
         u.verify(root/'modules'/'packages'/(garage['sha256']+'.qmodule'),garage)
         index=u.read_json(root/'modules'/'installed-alpha.json')['modules']['research'];assert index['enabled'] and index['sha256']==research['sha256']
         u.verify(root/'modules'/'packages'/(research['sha256']+'.qmodule'),research)
-        assert not Settings(root).flag('include_free_xp')
+        # The updater harness deliberately imports the OLD Settings class.
+        # Read the upgraded installation with the NEW class in an isolated process.
+        subprocess.run([sys.executable,'-I','-c',
+                        "import sys; sys.path.insert(0,sys.argv[1]); from src.core.foundation import Settings,VERSION; assert VERSION=='A-v0.3.3'; assert not Settings(sys.argv[2]).flag('include_free_xp')",
+                        str(Path(__file__).resolve().parents[1]),str(root)],check=True,timeout=15)
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
         assert reopened.pack.lookup('qm_local_definition',['scripts.pkg/'+name])[0]['sha256']==digest(new)
         assert reopened.pack.rule('rule')['value']=={'example':True}
