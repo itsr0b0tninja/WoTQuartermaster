@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.2.4.2",
+      "version": "A-v0.2.4.3",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.2.4.2",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4.2/WoTQuartermaster.exe",
-      "size": 52073790,
-      "sha256": "bf98f19c100ceb0d9cd9d6923d22dcc4c79ce5b31509ed4804441481f945042d",
-      "min_core": "A-v0.2.4.1",
-      "max_core": "A-v0.2.4.2",
+      "release": "A-v0.2.4.3",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.2.4.3/WoTQuartermaster.exe",
+      "size": 52093121,
+      "sha256": "126d50f6cb8451c6d5573fa1733099c56b786ece84aed8ea14b5e1ecd3c99724",
+      "min_core": "A-v0.2.4.2",
+      "max_core": "A-v0.2.4.3",
       "player_schema": 1,
-      "notes": "Active reference record updates."
+      "notes": "Compact, mapped reference maintenance and required-field diagnostics."
     }
   }
 }
