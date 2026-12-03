@@ -103,12 +103,15 @@ class InventoryData:
         stock=choose(records,'depot/stock');details=choose(records,'depot/details')
         inventory=choose(records,'inventory');configuration=choose(records,'configurations')
         raw=obj(stock.get('value'));old=obj(obj(records.get('depot/stock')).get('value'))
+        reserve_record=choose(records,'depot/personal_reserves');reserve_data=obj(reserve_record.get('value'))
         prices=obj(details.get('value'));quality={};counts={}
         for cat in CATEGORIES:
             source=raw.get(cat);q=stock.get('quality','missing')
             if cat=='LOOT_BOX':
                 box=choose(records,'depot/loot_boxes');source=box.get('value');q=box.get('quality','missing')
                 if raw.get('LOOT_BOX_status')!='ok' and q=='verified':q='stale'
+            elif cat=='PERSONAL_RESERVE' and reserve_record:
+                source=reserve_data.get('stock');q=reserve_record.get('quality','missing')
             elif source is None and isinstance(old.get(cat),dict):
                 source=old[cat];q='stale'
             values,valid=stock_rows(source,cat)
@@ -167,11 +170,11 @@ class InventoryData:
                 d=obj(obj(prices.get(cat)).get(str(mid)));item=obj(d.get('item'))
                 if identity(item.get('intCD'))!=mid:item={}
                 price_quality=details.get('quality','missing')
-                if not item or count(d.get('count'))!=quantity or quality[cat]!='verified':price_quality='unverified'
+                if not item or count(d.get('count'))!=quantity or quality[cat]!='verified' or d.get('quote_status')=='unverified':price_quality='unverified'
                 if not s.get('live') and price_quality=='verified':price_quality='saved'
                 default=cat.replace('_',' ').title()+' '+str(mid)
                 name=item_name(item,linked[0]['name'] if linked else default)
-                reserve=obj(obj(raw.get('personal_reserve_details')).get(str(mid))) if cat=='PERSONAL_RESERVE' else {}
+                reserve=obj(obj(reserve_data.get('details') if reserve_record else raw.get('personal_reserve_details')).get(str(mid))) if cat=='PERSONAL_RESERVE' else {}
                 if reserve:name='Personal reserve '+str(mid)
                 rows.append(dict(category=cat,group=group,reference=reference,id=mid,name=name,depot=quantity,mounted=installed,
                                  mounted_complete=complete[cat],total=quantity+installed if quantity is not None and installed is not None and complete[cat] and quality[cat]=='verified' else None,

@@ -1,8 +1,15 @@
 name: Alpha Windows test and build
+# Approved A-v0.3.2 Inventory; verify full release before advertising.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
+concurrency:
+  group: alpha-release
+  cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   connector:
@@ -11,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile and test Python 2.7 Connector
+        timeout-minutes: 7
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work python:2.7.18 python connector/test_alpha.txt
           docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work python:2.7.18 python connector/build_alpha.txt
@@ -44,11 +52,22 @@ jobs:
       - name: Validate bundled Connector bytecode
         run: python -c "from src.core.connector import bundle; assert bundle()"
       - name: Run cumulative regression tests
-        run: python -m unittest discover -s tests -v
+        timeout-minutes: 5
+        run: python -c "import faulthandler,unittest; faulthandler.dump_traceback_later(120,repeat=True); suite=unittest.defaultTestLoader.discover('tests'); result=unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(not result.wasSuccessful())"
       - name: Native Windows window-state regression
         env:
           QT_QPA_PLATFORM: windows
         run: python -m unittest discover -s tests -p test_window_state.py -v
+      - name: Native Windows Crew and Garage UI
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m unittest discover -s tests -p test_crew_ui.py -v
+      - name: Native Windows Inventory and Garage UI
+        timeout-minutes: 3
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m unittest discover -s tests -p test_inventory_ui.py -v
       - name: Source GUI startup and navigation
         shell: pwsh
         run: |
@@ -59,7 +78,19 @@ jobs:
           if (!(Select-String -Path "$root/logs/quartermaster.log" -Pattern 'SMOKE_READY' -Quiet)) { throw 'Source navigation marker missing' }
           if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial source backup missing' }
       - name: Compile portable executable
+        timeout-minutes: 8
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster --hidden-import html --add-data "connector/wot_companion_connector.wotmod;connector" alpha_main.py
+      - name: Package independent official Garage module
+        shell: pwsh
+        run: |
+          python -c "from pathlib import Path; from src.core.modules import make_package,Package; p=Path('dist/garage.qmodule'); p.write_bytes(make_package('garage','Garage',Path('modules/garage/garage.py').read_text(encoding='utf-8'),release='0.1.3',min_core='0.3.2',max_core='0.3.4')); assert Package.parse(p.read_bytes()).version=='0.1.3'"
+          if ($LASTEXITCODE -ne 0) { throw 'Garage package failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 dist/garage.qmodule).Hash.ToLower()
+          "$hash  garage.qmodule" | Set-Content -Encoding ascii dist/garage.qmodule.sha256
+          python -c "from pathlib import Path; from src.core.modules import make_package,Package; p=Path('dist/inventory.qmodule'); p.write_bytes(make_package('inventory','Inventory',Path('modules/inventory/inventory.py').read_text(encoding='utf-8'),min_core='0.3.2',max_core='0.3.4')); assert Package.parse(p.read_bytes()).version=='0.1.0'"
+          if ($LASTEXITCODE -ne 0) { throw 'Inventory package failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 dist/inventory.qmodule).Hash.ToLower()
+          "$hash  inventory.qmodule" | Set-Content -Encoding ascii dist/inventory.qmodule.sha256
       - name: Compiled startup and navigation
         shell: pwsh
         run: |
@@ -87,20 +118,27 @@ jobs:
         run: |
           $env:PYTHONPATH = "$PWD"
           python tests/compiled_update_smoke.py dist/WoTQuartermaster.exe
-      - name: Compiled upgrade from released A-v0.2.4.3
+      - name: Compiled upgrade from released A-v0.3.1
+        timeout-minutes: 7
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $old = Join-Path $env:RUNNER_TEMP 'qm-alpha-0141-baseline'
           $oldsrc = Join-Path $env:RUNNER_TEMP 'qm-alpha-0141-source'
-          gh release download A-v0.2.4.3 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -D "$old"
+          gh release download A-v0.3.1 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -D "$old"
           if ($LASTEXITCODE -ne 0) { throw 'Baseline release unavailable' }
-          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne '126d50f6cb8451c6d5573fa1733099c56b786ece84aed8ea14b5e1ecd3c99724') { throw 'Baseline hash mismatch' }
-          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" 6321c9f47d1ffb89ce7776e1f1413164a56c308a
+          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne '5e4c22bfb40bdf27aff8ecfa7fdf9d2327e6cddcd327199ab050ef469e74fa89') { throw 'Baseline hash mismatch' }
+          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" 24b25f278515a114845033c62d4f19cf6caac428
           if ($LASTEXITCODE -ne 0) { throw 'Baseline source unavailable' }
           Expand-Archive "$env:RUNNER_TEMP/qm-old-source.zip" "$oldsrc"
-          python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc"
+          gh release download A-v0.3.1 -R itsr0b0tninja/WoTQuartermaster -p garage.qmodule -D "$old"
+          if ($LASTEXITCODE -ne 0) { throw 'Prior Garage unavailable' }
+          if ((Get-FileHash "$old/garage.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '1494a26b6027ed661374294c394189f06438a02b26fbb428852de652b110afe0') { throw 'Prior Garage hash mismatch' }
+          gh release download A-v0.3.1 -R itsr0b0tninja/WoTQuartermaster -p crew.qmodule -D "$old"
+          if ($LASTEXITCODE -ne 0) { throw 'Prior Crew unavailable' }
+          if ((Get-FileHash "$old/crew.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581') { throw 'Prior Crew hash mismatch' }
+          python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc" "$PWD/dist/garage.qmodule" "$PWD/dist/inventory.qmodule" "$old/garage.qmodule" "$old/crew.qmodule"
           if ($LASTEXITCODE -ne 0) { throw 'Compiled cross-version upgrade failed' }
       - uses: actions/upload-artifact@v4
         with:
@@ -109,4 +147,61 @@ jobs:
             dist/WoTQuartermaster.exe
             dist/WoTQuartermaster.exe.sha256
             dist/resolved-build-dependencies.txt
+            dist/garage.qmodule
+            dist/garage.qmodule.sha256
+            dist/inventory.qmodule
+            dist/inventory.qmodule.sha256
           if-no-files-found: error
+
+  publish:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: WoTQuartermaster-alpha-test-build
+          path: dist
+      - name: Verify and publish tested release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=A-v0.3.2
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          grep -Fx "VERSION = '$tag'" src/core/foundation.py
+          (cd dist && tr -d '\r' < WoTQuartermaster.exe.sha256 | sha256sum -c - && tr -d '\r' < garage.qmodule.sha256 | sha256sum -c - && tr -d '\r' < inventory.qmodule.sha256 | sha256sum -c -)
+          jq -e '.components.desktop.version=="A-v0.3.1" and .components.desktop.sha256=="5e4c22bfb40bdf27aff8ecfa7fdf9d2327e6cddcd327199ab050ef469e74fa89" and .components["module:garage"].version=="0.1.2" and .components["module:garage"].sha256=="1494a26b6027ed661374294c394189f06438a02b26fbb428852de652b110afe0" and .components["module:crew"].sha256=="26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581"' components.json
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
+          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 dist/garage.qmodule dist/garage.qmodule.sha256 dist/inventory.qmodule dist/inventory.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Inventory / Depot" --notes 'Inventory 0.1.0, Garage 0.1.3: shared depot and mounted items, equipment, ammunition and consumables. Connector 0.1.10 adds personal reserves, mounted item quotes and optional local images. Crew 0.1.0 and schema 1 unchanged. Update All, then install Connector while WoT closed. No private data distributed. Live acceptance pending.' --prerelease --latest=false
+          git fetch origin "refs/tags/$tag:refs/tags/$tag"
+          test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/verified-release"
+          for asset in WoTQuartermaster.exe garage.qmodule inventory.qmodule; do
+            gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern "$asset" --dir "$RUNNER_TEMP/verified-release"
+            cmp "dist/$asset" "$RUNNER_TEMP/verified-release/$asset"
+          done
+          hash="$(sha256sum dist/WoTQuartermaster.exe | cut -d' ' -f1)"
+          size="$(stat -c '%s' dist/WoTQuartermaster.exe)"
+          module_hash="$(sha256sum dist/garage.qmodule | cut -d' ' -f1)"
+          module_size="$(stat -c '%s' dist/garage.qmodule)"
+          inventory_hash="$(sha256sum dist/inventory.qmodule | cut -d' ' -f1)"
+          inventory_size="$(stat -c '%s' dist/inventory.qmodule)"
+          jq --arg v "$tag" --arg sha "$hash" --argjson size "$size" --arg msha "$module_hash" --argjson msize "$module_size" --arg isha "$inventory_hash" --argjson isize "$inventory_size" --arg base "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/$tag/" '.components.desktop={version:$v,asset:"WoTQuartermaster.exe",release:$v,url:($base+"WoTQuartermaster.exe"),size:$size,sha256:$sha,min_core:"A-v0.3.1",max_core:"A-v0.3.2",player_schema:1,notes:"Shared Inventory service; Connector 0.1.10."} | .components["module:garage"]={version:"0.1.3",asset:"garage.qmodule",release:$v,url:($base+"garage.qmodule"),size:$msize,sha256:$msha,min_core:"A-v0.3.2",max_core:"A-v0.3.4",player_schema:1,notes:"Optional Inventory tabs; Crew unchanged."} | .components["module:inventory"]={version:"0.1.0",asset:"inventory.qmodule",release:$v,url:($base+"inventory.qmodule"),size:$isize,sha256:$isha,min_core:"A-v0.3.2",max_core:"A-v0.3.4",player_schema:1,notes:"Depot, equipment, ammunition, consumables; read-only."}' components.json > components.next.json
+          mv components.next.json components.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add components.json
+          git commit -m 'Advertise verified A-v0.3.2 release'
+          git push origin HEAD:main
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          echo "VERIFIED_RELEASE_PUBLISHED $tag $hash $size"
+          echo "VERIFIED_GARAGE_PUBLISHED 0.1.3 $module_hash $module_size"
+          echo "VERIFIED_INVENTORY_PUBLISHED 0.1.0 $inventory_hash $inventory_size"

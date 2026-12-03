@@ -129,7 +129,7 @@ class PlayerDB:
                     for k,rev,quality,observed,raw in db.execute('SELECT key,revision,quality,observed,payload FROM records WHERE region=? AND account=? AND kind=? AND key IN (?,?)',(*ident,kind,key,key+'.partial')):
                         out['records'][kind+'/'+k]=dict(revision=rev,quality=quality,observed=observed,value=json.loads(raw))
             if include_depot:
-                for key in ('stock','details','loot_boxes'):
+                for key in ('stock','details','loot_boxes','personal_reserves'):
                     for k,rev,quality,observed,raw in db.execute('SELECT key,revision,quality,observed,payload FROM records WHERE region=? AND account=? AND kind=? AND key IN (?,?)',(*ident,'depot',key,key+'.partial')):
                         out['records']['depot/'+k]=dict(revision=rev,quality=quality,observed=observed,value=json.loads(raw))
             for key,rev in db.execute("SELECT key,revision FROM records WHERE region=? AND account=? AND kind='garage' AND key LIKE 'performance.%'",ident):

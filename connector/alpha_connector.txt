@@ -451,7 +451,12 @@ def mounted_price_ids(items):
 def depot_details(items,p):
     from gui.shared.gui_items import GUI_ITEM_TYPE as T
     out = {}
-    mounted=p.get('mounted_price_ids',lambda:{k:sorted(v) for k,v in mounted_price_ids(items).items()}) or {}
+    try:
+        mounted=mounted_price_ids(items)
+        out['mounted_quote_status']='ok'
+    except Exception:
+        mounted={}
+        out['mounted_quote_status']='unavailable'
     # Enrich actual depot stock and mounted identities; no whole-shop scan.
     for name in 'CHASSIS TURRET GUN ENGINE FUEL_TANK RADIO OPTIONALDEVICE SHELL EQUIPMENT BATTLE_BOOSTER CREW_BOOKS'.split():
         def one():
@@ -463,7 +468,13 @@ def depot_details(items,p):
                 count=raw.get(cd,0)
                 if not isinstance(cd,integer_types) or not isinstance(count,integer_types) or count<0 or (not count and cd not in mounted.get(name,[])):
                     continue
-                rows[cd] = {'count':count,'item':p.get(name+'.%s'%cd,lambda cd=cd:price_row(items.getItemByCD(cd),p,name+'.%s'%cd))}
+                if count:
+                    rows[cd]={'count':count,'item':p.get(name+'.%s'%cd,lambda cd=cd:price_row(items.getItemByCD(cd),p,name+'.%s'%cd))}
+                else:
+                    # Mounted-only and built-in objects can lack shop quotes.
+                    # Optional quote failures must not invalidate depot stock.
+                    q=Probe();item=q.get(name+'.%s'%cd,lambda cd=cd:price_row(items.getItemByCD(cd),q,name+'.%s'%cd))
+                    rows[cd]={'count':count,'item':item,'quote_status':'unverified' if q.errors else 'ok'}
             return rows
         out[name] = p.get(name,one)
     return out

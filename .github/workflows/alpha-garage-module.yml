@@ -1,6 +1,9 @@
 name: Alpha Garage module test and build
 on:
   workflow_dispatch:
+concurrency:
+  group: alpha-release
+  cancel-in-progress: true
 permissions:
   contents: read
   actions: read

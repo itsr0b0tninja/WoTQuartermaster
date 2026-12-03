@@ -380,6 +380,7 @@ class Window(QMainWindow,UpdatePage):
         if issues:summary+='\n\nMissing fields (see Debug log for details):\n'+'\n'.join(issues[:6])
         optional=s.get('optional_inventory',{})
         if 'LOOT_BOX' in optional:summary+='\nOptional loot-box inventory: '+optional['LOOT_BOX']
+        if 'PERSONAL_RESERVE' in optional:summary+='\nPersonal reserve inventory: '+optional['PERSONAL_RESERVE']
         self.connector_coverage.setText(summary)
         b=s.get('battle_summary',{})
         msg='Battle collection: waiting for account'

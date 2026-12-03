@@ -272,6 +272,11 @@ class Connector:
             # Preserve required depot record shape, including explicit unknown;
             # an unavailable quantity must never be interpreted as empty stock.
 
+        if isinstance(depot_data,dict) and 'PERSONAL_RESERVE' in depot_data:
+            reserve=depot_data.get('PERSONAL_RESERVE');rd=depot_data.get('personal_reserve_details')
+            if reserve is not None and (not isinstance(reserve,dict) or not isinstance(rd,dict)):raise ValueError('Invalid personal reserve observation')
+            optional['PERSONAL_RESERVE']='ok' if isinstance(reserve,dict) else 'unavailable'
+
         perf=None;perf_issue=None
         try:perf=checked_performance(data.get('garage_performance'),rows,now)
         except (ValueError,TypeError,KeyError) as exc:perf_issue=str(exc)
@@ -325,6 +330,10 @@ class Connector:
                     capture('depot','loot_boxes',None,'unavailable')
         elif 'sections' in data and self.player.read(self.scope,'depot','loot_boxes') is not None:
             capture('depot','loot_boxes',None,'unavailable')
+        if 'PERSONAL_RESERVE' in optional:
+            capture('depot','personal_reserves',{'stock':reserve,'details':rd} if optional['PERSONAL_RESERVE']=='ok' else None,optional['PERSONAL_RESERVE'])
+        elif 'sections' in data and self.player.read(self.scope,'depot','personal_reserves') is not None:
+            capture('depot','personal_reserves',None,'unavailable')
         if 'sections' in data:
             for name,(kind,k,_) in SECTIONS.items():
                 status,value,_=parsed.get(name,('pending',None,{}))
