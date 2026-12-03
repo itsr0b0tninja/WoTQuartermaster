@@ -93,7 +93,7 @@ class GaragePage(QWidget):
         if isinstance(self.crew_view,QWidget):self.tabs.addTab(self.crew_view,'Crew')
         else:self.crew_view=None
         self.inventory_views=[]
-        for service,title in (('inventory_equipment_view','Equipment'),('inventory_ammunition_view','Ammunition'),('inventory_consumables_view','Consumables')):
+        for service,title in (('inventory_equipment_view','Equipment'),('inventory_ammunition_view','Ammunition'),('inventory_consumables_view','Consumables'),('research_vehicle_view','Research')):
             view=ctx.optional_view(service)
             if isinstance(view,QWidget):self.inventory_views.append(view);self.tabs.addTab(view,title)
         r.addWidget(self.tabs,1);split.addWidget(right);split.setStretchFactor(1,1);split.setSizes([210,740]);outer.addWidget(split,1)

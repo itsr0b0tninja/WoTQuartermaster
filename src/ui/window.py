@@ -49,11 +49,12 @@ class Window(QMainWindow,UpdatePage):
                 page=QWidget(); pl=QVBoxLayout(page); pl.setContentsMargins(20,16,20,16); pl.addWidget(label(name,'heading')); self.pages[name]=page; self.stack.addWidget(page)
                 if name=='Overview': self.overview(pl)
                 elif name=='Settings': self.app_settings(pl)
+                elif name=='General Settings': self.general_settings(pl)
                 elif name=='Data Manager': self.data_manager(pl)
                 elif name=='Modules': self.modules_page(pl)
                 elif name=='Updates': self.updates_page(pl)
                 elif name in self.runtime.pages: pass
-                elif name in ('Garage','Crew'):pl.addWidget(label(name+' module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
+                elif name in ('Garage','Crew','Depot','Research'):pl.addWidget(label(name+' module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
         extensions=[name for name in self.runtime.pages if name not in self.pages]
         if extensions:
@@ -221,8 +222,19 @@ class Window(QMainWindow,UpdatePage):
                 if name=='Garage':self.log.normal('Garage','GARAGE_PAGE_READY','Garage page created')
                 if name=='Crew':self.log.normal('Crew','CREW_PAGE_READY','Crew Roster, Barracks and Perk Reference page created')
                 if name=='Depot':self.log.normal('Inventory','INVENTORY_PAGE_READY','Inventory and depot page created')
+                if name=='Research':self.log.normal('Research','RESEARCH_PAGE_READY','Research page created')
             except Exception as exc:
                 rt.fault(mid,exc); self.ensure_module_page(name)
+    def general_settings(self,l):
+        l.addWidget(label('Research and progression calculations','heading'))
+        self.free_xp_check=QCheckBox('Include Free XP in calculations');self.free_xp_check.setChecked(self.settings.flag('include_free_xp'));l.addWidget(self.free_xp_check)
+        l.addWidget(label('Off by default. Only changes calculations; no XP is spent. Shared with future advisor modules.','muted'))
+        self.free_xp_check.toggled.connect(self.change_free_xp);l.addStretch()
+    def change_free_xp(self,checked):
+        try:
+            self.settings.update(include_free_xp='yes' if checked else 'no');self.events.emit('settings_changed',None)
+        except (OSError,ValueError) as e:
+            self.free_xp_check.blockSignals(True);self.free_xp_check.setChecked(self.settings.flag('include_free_xp'));self.free_xp_check.blockSignals(False);self.log.error('Core','SETTINGS_SAVE_FAILED','Could not save Free XP setting',exception=e);QMessageBox.warning(self,'Settings not saved',str(e))
     def app_settings(self,l):
         l.addWidget(label('World of Tanks installation (optional)')); row=QHBoxLayout(); self.game=QLineEdit(self.settings.values['game_path']); row.addWidget(self.game); browse=QPushButton('Browse…'); row.addWidget(browse); browse.clicked.connect(self.browse); l.addLayout(row)
         self.checks={}

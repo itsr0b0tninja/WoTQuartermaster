@@ -63,6 +63,10 @@ def baseline_graph(pack,reconciler,cancel=None):
         if r.get('status')=='observed_tuple':
             raw_edges.append(r)
             if type(r.get('prerequisites_json')) is int:needed.add(r['prerequisites_json'])
+    defaults={}
+    for r in section_rows(pack,'data_automatic_defaults',cancel):
+        if r.get('status')=='stock_default_rule_applied_extra_fake_turrets_not_observed' and type(r.get('ids_json')) is int:
+            defaults[r['vehicle_id']]=r['ids_json'];needed.add(r['ids_json'])
     vals={}
     for r in section_rows(pack,'value_pool',cancel):
         if r['id'] in needed:vals[r['id']]=json.loads(r['value'])
@@ -73,6 +77,8 @@ def baseline_graph(pack,reconciler,cancel=None):
     for rid,(cat,mid) in headers.items():
         d={k:vals.get(v) for k,v in parts.get(rid,{}).items()}
         items[mid]=item(cat,mid,d,'historical')
+    for mid,k in defaults.items():
+        if mid in items:items[mid]['automatic_defaults']=sorted(ids(vals.get(k)))
     for r in raw_edges:
         req=r.get('prerequisites_json')
         if type(req) is int:req=vals.get(req)
@@ -106,6 +112,7 @@ def merge_graph(pack,reconciler,base,cancel=None):
                 # An unresolved updated graph is not a licence to keep old edges
                 # and call them current.
                 edges=[e for e in edges if e['source']!=mid]
+                if mid in items:items[mid]=dict(items[mid],automatic_defaults=[])
                 for r in seq(obj(data).get('edges')):
                     if isinstance(r,dict) and r.get('status')=='observed_tuple':
                         e=edge(mid,r.get('target'),r.get('xp'),r.get('prerequisites'),quality)
@@ -218,6 +225,10 @@ def plans_for(data,target):
     unlocked=set(data['unlocked']);items=data['items'];by=defaultdict(list)
     for e in data['edges']:by[e['target']].append(e)
     limited=False;work=0
+    def granted(p):
+        done={x['target'] for x in p}
+        for v in list(done):done.update(items.get(v,{}).get('automatic_defaults',[]))
+        return done
     def solve(t,done,trail):
         nonlocal limited,work
         work+=1
@@ -230,7 +241,7 @@ def plans_for(data,target):
             for req in [e['source']]+e['requires']:
                 next_rows=[]
                 for partial in current:
-                    have=done|{x['target'] for x in partial}
+                    have=done|granted(partial)
                     for extra in solve(req,have,trail|{t}):
                         next_rows.append(partial+extra)
                 current=trim(next_rows)
