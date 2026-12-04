@@ -290,6 +290,7 @@ class DataServices:
             from .playstyles import definitions
             return definitions()
         if name=='core_data_playstyle_snapshot':return self.playstyles.snapshot(*args,**kw)
+        if name=='core_data_suitability_probe':return self.suitability.probe(*args,**kw)
         if name=='core_data_suitability_snapshot':return self.suitability.snapshot(*args,**kw)
         if name=='core_data_suitability_assess':return self.suitability.assess(*args,**kw)
         if name=='core_data_suitability_progression':return self.suitability.progression(*args,**kw)

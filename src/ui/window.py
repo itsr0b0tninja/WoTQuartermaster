@@ -33,6 +33,9 @@ class Window(QMainWindow,UpdatePage):
         self.owns_runtime=runtime is None; self.data=self.runtime.data or DataServices(paths.root,log); self.runtime.data=self.data; self.db_job=None; self.db_action=""; self.reference_next=0; self.reference_result={}; self.reference_requested=False; self.module_widgets={}; self.module_rows=None
         self.runtime.settings=settings
         self.connector=Connector(paths.root,self.data.player,log,self.data.reconciler); self.connector_job=None;self.connector_installing=False;self.connector_job_install=False;self.connector_install_request=None;self.connector_state={'state':'Checking…'};self.connector_next=0;self.garage_live_account=None
+        from .playstyles import PreferenceController
+        self.runtime.playstyle_ui=PreferenceController(self.data.playstyles,tasks,events,log)
+        self.data.suitability.activity=lambda:self.connector.state
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
@@ -95,7 +98,7 @@ class Window(QMainWindow,UpdatePage):
         self.account_label=label('No account connected','heading');l.addWidget(self.account_label);self.balance_label=label('Credits —    Free XP —    Gold —    Bonds —','muted');l.addWidget(self.balance_label); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
         from .playstyles import Selector
         from src.core.playstyles import definitions
-        self.playstyle_selector=Selector(definitions(),self.data.playstyles.snapshot,self.data.playstyles.set,self.data.playstyles.select_account)
+        self.playstyle_selector=Selector(definitions(),self.runtime.playstyle_ui)
         l.addWidget(self.playstyle_selector)
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
         self.module_health=label(self.runtime.summary(),'muted'); l.addWidget(self.module_health)
@@ -377,7 +380,6 @@ class Window(QMainWindow,UpdatePage):
                     self.statusBar().showMessage('Connector installed. Start World of Tanks and enter the garage.',10000)
                 else:
                     self.connector_state=result
-                    if 'region' in result:self.data.player_summary=self.data.player.status()
             except Exception as exc:
                 self.connector_state={'state':'Installation failed — '+str(exc) if installing else 'Connector task failed'}
                 if installing:QMessageBox.warning(self,'Connector installation failed',str(exc))
@@ -421,7 +423,11 @@ class Window(QMainWindow,UpdatePage):
             if not self.connector.meta.exists():
                 self.connector_state={'state':'Not installed'};self.connector_next=time.monotonic()+5
             else:
-                try:self.connector_job=self.tasks.submit('connector-operation',lambda cancel:self.connector.poll(game,cancel),priority=15)
+                def poll(cancel):
+                    result=self.connector.poll(game,cancel)
+                    if 'region' in result:self.data.player_summary=self.data.player.status()
+                    return result
+                try:self.connector_job=self.tasks.submit('connector-operation',poll,priority=15)
                 except (RuntimeError,Full):pass
         self.connector_button.setEnabled(not busy)
     def db_start(self,title,fn):

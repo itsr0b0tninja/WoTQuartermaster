@@ -12,7 +12,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from uuid import uuid4
 
-VERSION = 'A-v0.4.0'
+VERSION = 'A-v0.4.0.1'
 MODULE_CORE_VERSION = '0.4.0'
 FOLDERS = ('modules', 'components', 'database', 'assets', 'cache', 'updates', 'backups', 'logs')
 DEFAULTS = dict(game_path='', remember_window='yes', maximized='no', geometry='',
@@ -141,13 +141,13 @@ class Tasks:
             if previous and not previous[0].done(): return previous[0]
             future, cancel = Future(), threading.Event(); self.sequence += 1; op = uuid4().hex
             self.jobs[key] = (future, cancel)
-            try: self.q.put_nowait((priority, self.sequence, key, fn, future, cancel, op))
+            try: self.q.put_nowait((priority, self.sequence, key, fn, future, cancel, op, time.monotonic()))
             except queue.Full:
                 self.jobs.pop(key); self.log.error('Tasks', 'QUEUE_FULL', key); raise
             return future
     def _work(self):
         while True:
-            try: _, _, key, fn, future, cancel, op = self.q.get(timeout=.1)
+            try: _, _, key, fn, future, cancel, op, queued = self.q.get(timeout=.1)
             except queue.Empty:
                 if self.closed: return
                 continue
@@ -155,6 +155,7 @@ class Tasks:
             try:
                 if cancel.is_set(): future.cancel()
                 if future.set_running_or_notify_cancel():
+                    if 'suitability' in key or 'playstyle-preferences' in key:self.log.debug('Tasks','TASK_QUEUE_WAIT',key,operation=op,duration_ms=round((start-queued)*1000,2))
                     self.log.debug('Tasks', 'TASK_START', key, operation=op)
                     try: future.set_result(fn(cancel))
                     except Exception as e:

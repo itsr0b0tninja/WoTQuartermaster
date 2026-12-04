@@ -58,6 +58,7 @@ def permitted(name,kind):
     parts=safe_name(name); first=parts[0]
     if name in ('settings.ini',PLAYER):return True
     if name in SIDECARS:return kind=='recovery'
+    if parts[:2]==['cache','suitability']:return False  # Regenerable derived cache, not player history.
     if name in ('database/reference-current.sqlite3-journal','database/reference-current.sqlite3-wal','database/reference-current.sqlite3-shm'):return False
     if parts[:3]==['database','pending','battle-results'] and parts[-1].endswith(('.tmp','.bak')):return False
     if len(parts)>1 and (first in NORMAL_DIRS or parts[:2]==['database','pending']):return True

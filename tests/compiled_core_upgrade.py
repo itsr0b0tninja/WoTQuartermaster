@@ -1,4 +1,4 @@
-"""Verify actual A-v0.3.3 helper updating to separately compiled A-v0.4.0.
+"""Verify actual A-v0.4.0 helper updating to separately compiled A-v0.4.0.1.
 Synthetic catalogue and account; no private data, no game files.
 """
 import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 old_exe,new_exe,old_source=(Path(a).resolve() for a in sys.argv[1:4])
-previous_garage,previous_research,previous_inventory,previous_crew,garage_asset,research_asset,inventory_asset,crew_asset,playstyles_asset=(Path(a).resolve() for a in sys.argv[4:13])
+previous_garage,previous_research,previous_inventory,previous_crew,previous_playstyles,garage_asset,research_asset,inventory_asset,crew_asset,playstyles_asset=(Path(a).resolve() for a in sys.argv[4:14])
 sys.path.insert(0,str(old_source))
 from src.core import updater as u
 from src.core.foundation import Paths,VERSION,Settings
@@ -15,13 +15,13 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
-assert VERSION=='A-v0.3.3'
-NEXT='A-v0.4.0'
+assert VERSION=='A-v0.4.0'
+NEXT='A-v0.4.0.1'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
     shutil.copy2(old_exe,root/u.EXE)
-    db=PlayerDB(root);a=db.activate('eu','synthetic','ci');db.add_battles(a,[('test',{'xp':3})]);db.write(a,db.revision(a),[('finance','credits',123456,'verified'),('crew','roster',{'11':{'skills':['recon']}},'verified'),('depot','stock',{'SHELL':{'201':80}},'verified'),('research','unlocks',{'unlocked_item_ids':[1],'initial_unlocks':[1]},'verified'),('finance','free_xp',750,'verified')])
+    db=PlayerDB(root);a=db.activate('eu','a'*24,'ci');db.add_battles(a,[('test',{'xp':3})]);db.write(a,db.revision(a),[('finance','credits',123456,'verified'),('crew','roster',{'11':{'skills':['recon']}},'verified'),('depot','stock',{'SHELL':{'201':80}},'verified'),('research','unlocks',{'unlocked_item_ids':[1],'initial_unlocks':[1]},'verified'),('finance','free_xp',750,'verified')])
     cat=Catalogue(root);pack=root.parent/'synthetic.qmpack';fixture(pack)
     name='scripts/item_defs/vehicles/usa/TestTank.xml';old=b'<root><speed>40</speed></root>';new=b'<root><speed>45</speed></root>'
     cols=['id','member','sha256','status'];raw=canonical([[1,'scripts.pkg/'+name,digest(old),'plain_xml']]);h=digest(raw)
@@ -37,25 +37,30 @@ def main():
     original_digest=cat.sha
     Settings(root).update(safe_modules='no',update_checks='no',game_path=str(game),reference_auto='yes')
     from src.core.modules import ModuleStore,Package
-    old=Package.parse(previous_garage.read_bytes());assert old.version=='0.1.4'
-    old_crew=Package.parse(previous_crew.read_bytes());assert old_crew.version=='0.1.0'
+    old=Package.parse(previous_garage.read_bytes());assert old.version=='0.1.5'
+    old_crew=Package.parse(previous_crew.read_bytes());assert old_crew.version=='0.1.1'
     ModuleStore(root).install(old.raw,approved_digest=old.digest,allow_third_party=True)
     ModuleStore(root).install(old_crew.raw,approved_digest=old_crew.digest,allow_third_party=True)
-    old_inventory=Package.parse(previous_inventory.read_bytes());assert old_inventory.version=='0.1.1'
+    old_inventory=Package.parse(previous_inventory.read_bytes());assert old_inventory.version=='0.1.2'
     ModuleStore(root).install(old_inventory.raw,approved_digest=old_inventory.digest,allow_third_party=True)
-    old_research=Package.parse(previous_research.read_bytes());assert old_research.version=='0.1.0'
+    old_research=Package.parse(previous_research.read_bytes());assert old_research.version=='0.1.1'
     ModuleStore(root).install(old_research.raw,approved_digest=old_research.digest,allow_third_party=True)
-    u.save_json(root/u.TRUST,{'garage':old.digest,'crew':old_crew.digest,'inventory':old_inventory.digest,'research':old_research.digest})
+    old_playstyles=Package.parse(previous_playstyles.read_bytes());assert old_playstyles.version=='0.1.0'
+    ModuleStore(root).install(old_playstyles.raw,approved_digest=old_playstyles.digest,allow_third_party=True)
+    u.save_json(root/u.TRUST,{'garage':old.digest,'crew':old_crew.digest,'inventory':old_inventory.digest,'research':old_research.digest,'playstyles':old_playstyles.digest})
     log=Diagnostics(root/'logs')
     try:
+        from src.core.playstyles import PlaystyleData
+        pref=PlaystyleData(root,db,log);assert pref.set(('eu','a'*24),'scout','passive_scout')['battle_capture_ready']
+        db.observe_battle(a,'classified',dict(digest='1'*64,quality='complete',observed_at=1,mode='random_unverified',data={'personal':{}}),intent={'primary':'scout','profile_version':1})
         backups=Backups(root,db,log,cat)
         e=dict(version=NEXT,asset=u.EXE,release=NEXT,url=u.RELEASE+NEXT+'/'+u.EXE,**u.fingerprint(new_exe),min_core=VERSION,max_core=NEXT,player_schema=1,notes='Core updater acceptance test')
-        pairs={'garage':(garage_asset,'0.1.5'),'research':(research_asset,'0.1.1'),'inventory':(inventory_asset,'0.1.2'),'crew':(crew_asset,'0.1.1'),'playstyles':(playstyles_asset,'0.1.0')}
+        pairs={'garage':(garage_asset,'0.1.5'),'research':(research_asset,'0.1.1'),'inventory':(inventory_asset,'0.1.2'),'crew':(crew_asset,'0.1.1'),'playstyles':(playstyles_asset,'0.1.1')}
         entries={mid:dict(version=ver,asset=mid+'.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/'+mid+'.qmodule',**u.fingerprint(path),min_core=NEXT,max_core='A-v0.4.3',player_schema=1,notes='Compatibility and Playstyles') for mid,(path,ver) in pairs.items()}
         manifest=u.parse_manifest(json.dumps(dict(schema=2,components={'desktop':e,**{'module:'+mid:entry for mid,entry in entries.items()}})).encode())
         assets={u.EXE:new_exe,**{mid+'.qmodule':path for mid,(path,ver) in pairs.items()}}
         with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(assets[entry['asset']],dest)):
-            token=u.prepare(root,backups,manifest,['desktop']+['module:'+mid for mid in pairs],threading.Event())
+            token=u.prepare(root,backups,manifest,['desktop','module:playstyles'],threading.Event())
         tx=u.transaction(root,token)
         obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed');u.save_json(obsolete/'plan.json',{'old_test_plan':True})
         unfinished=u.transaction(root,'2'*32);shutil.copytree(tx,unfinished)
@@ -68,8 +73,10 @@ def main():
         assert u.active_token(root) is None
         assert u.read_json(tx/'healthy.json')=={'token':token,'version':NEXT}
         u.verify(root/u.EXE,e)
-        restored=PlayerDB(root);assert restored.status()['battles']==1
-        a=restored.activate('eu','synthetic','ci-readback')
+        restored=PlayerDB(root);assert restored.status()['battles']==2
+        a=restored.activate('eu','a'*24,'ci-readback')
+        assert PlaystyleData(root,restored,log).snapshot(('eu','a'*24))['choice']['specialisation']=='passive_scout'
+        history=dict(restored.battles(a));assert history['classified']['playstyle']=={'primary':'scout','profile_version':1};assert 'playstyle' not in history['test']
         assert restored.read(a,'finance','credits')['value']==123456
         assert restored.read(a,'crew','roster')['value']=={'11':{'skills':['recon']}}
         assert restored.read(a,'depot','stock')['value']=={'SHELL':{'201':80}}
@@ -95,7 +102,7 @@ def main():
         # The updater harness deliberately imports the OLD Settings class.
         # Read the upgraded installation with the NEW class in an isolated process.
         subprocess.run([sys.executable,'-I','-c',
-                        "import sys; sys.path.insert(0,sys.argv[1]); from src.core.foundation import Settings,VERSION; assert VERSION=='A-v0.4.0'; assert not Settings(sys.argv[2]).flag('include_free_xp')",
+                        "import sys; sys.path.insert(0,sys.argv[1]); from src.core.foundation import Settings,VERSION; assert VERSION=='A-v0.4.0.1'; assert not Settings(sys.argv[2]).flag('include_free_xp')",
                         str(Path(__file__).resolve().parents[1]),str(root)],check=True,timeout=15)
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
         assert reopened.pack.lookup('qm_local_definition',['scripts.pkg/'+name])[0]['sha256']==digest(new)

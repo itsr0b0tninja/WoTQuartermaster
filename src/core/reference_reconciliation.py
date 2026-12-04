@@ -534,21 +534,30 @@ class Reconciler:
                 else:out.append(section+'/'+str(path)+': '+str(detail))
         return out
 
-    def queue_suitability(self,requests,cancel=None):
-        """Bounded exact recalculations for changed reference configurations."""
+    def queue_suitability(self,requests,cancel=None,expected=None):
+        """Bounded exact requests; fence a detached worker against newer input."""
         if not self.path.exists():return
-        with self.lock,closing(self.connect()) as db:
-            meta=self.active(db)
-            if not meta or not self.active(db,Path(meta['game'])):return
-            if db.execute("SELECT 1 FROM tasks WHERE status='pending' AND json_extract(request,'$.category')!='configurations' LIMIT 1").fetchone():return
-            count=db.execute("SELECT count(*) FROM tasks WHERE status='pending' AND json_extract(request,'$.category')='configurations'").fetchone()[0]
-            added=0
-            for task in requests:
-                if count+added>=32 or (cancel is not None and cancel.is_set()):break
-                if task.get('category')!='configurations':continue
-                shape_task(task);key=task_key(task)
-                added+=db.execute("INSERT OR IGNORE INTO tasks(key,request,status) VALUES(?,?,'pending')",(key,dump(task))).rowcount
-            if added:db.commit();self.refresh_status(db)
+        from .suitability_cache import overlay_stamp,live_overlay,check_cancel
+        stamp=overlay_stamp(self.path)
+        if expected is not None:
+            if expected[0]!=self.catalogue.sha or live_overlay(self.path,expected[0],cancel)[0]!=expected[1] or overlay_stamp(self.path)!=stamp:return
+        while not self.lock.acquire(timeout=.05):check_cancel(cancel)
+        try:
+            check_cancel(cancel)
+            if expected is not None and (expected[0]!=self.catalogue.sha or overlay_stamp(self.path)!=stamp):return
+            with closing(self.connect()) as db:
+                meta=self.active(db)
+                if not meta or not self.active(db,Path(meta['game'])):return
+                if db.execute("SELECT 1 FROM tasks WHERE status='pending' AND json_extract(request,'$.category')!='configurations' LIMIT 1").fetchone():return
+                count=db.execute("SELECT count(*) FROM tasks WHERE status='pending' AND json_extract(request,'$.category')='configurations'").fetchone()[0]
+                added=0
+                for task in requests:
+                    if count+added>=32 or (cancel is not None and cancel.is_set()):break
+                    if task.get('category')!='configurations':continue
+                    shape_task(task);key=task_key(task)
+                    added+=db.execute("INSERT OR IGNORE INTO tasks(key,request,status) VALUES(?,?,'pending')",(key,dump(task))).rowcount
+                if added:db.commit();self.refresh_status(db)
+        finally:self.lock.release()
     def apply_response(self,db,request,response,now):
         if not isinstance(response,dict) or set(response)!={'request','results'} or response['request']!=request:raise ValueError('Wrong reference response')
         results=response['results'];tasks=request['tasks']
