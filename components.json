@@ -2,16 +2,16 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.4.0",
+      "version": "A-v0.4.0.1",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.4.0",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/WoTQuartermaster.exe",
-      "size": 52265485,
-      "sha256": "e06dbf871318a84616600c15a277c6746426410be6330b9dad39e9edcfcc8fcd",
+      "release": "A-v0.4.0.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0.1/WoTQuartermaster.exe",
+      "size": 52291872,
+      "sha256": "9f9b86a74ff43a2d2065aa2495b4efeff3531f8cba75f28564cccf51bc108887",
       "min_core": "A-v0.3.3",
-      "max_core": "A-v0.4.0",
+      "max_core": "A-v0.4.0.1",
       "player_schema": 1,
-      "notes": "Playstyles and compatible modules; live acceptance pending."
+      "notes": "Playstyles performance hotfix; live acceptance pending."
     },
     "module:garage": {
       "version": "0.1.5",
@@ -62,16 +62,16 @@
       "notes": "Playstyles and compatible modules; live acceptance pending."
     },
     "module:playstyles": {
-      "version": "0.1.0",
+      "version": "0.1.1",
       "asset": "playstyles.qmodule",
-      "release": "A-v0.4.0",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/playstyles.qmodule",
+      "release": "A-v0.4.0.1",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0.1/playstyles.qmodule",
       "size": 510,
-      "sha256": "facfabbd14854e235dba222b81a56be95e54aa1e2c2d238f980e55eb473ebf65",
-      "min_core": "A-v0.4.0",
+      "sha256": "9029d9667ece9470f026b336dcf256ec280886e24900594995124a3ede965adc",
+      "min_core": "A-v0.4.0.1",
       "max_core": "A-v0.4.3",
       "player_schema": 1,
-      "notes": "Playstyles and compatible modules; live acceptance pending."
+      "notes": "Playstyles performance hotfix; live acceptance pending."
     }
   }
 }
