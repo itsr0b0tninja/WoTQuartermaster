@@ -156,7 +156,7 @@ class PlayerDB:
                 db.execute('INSERT INTO battles VALUES(?,?,?,?,?,?)',(*ident,b,seq,time.time(),data)); count+=1
             if count:db.execute('UPDATE accounts SET revision=revision+1 WHERE region=? AND account=?',ident)
             return count
-    def observe_battle(self,scope,battle,observation):
+    def observe_battle(self,scope,battle,observation,intent=None):
         """One row per account/arena; immutable distinct native observations.
         Never add result revisions as extra battles or sum their rewards."""
         b=identifier(battle)
@@ -182,7 +182,10 @@ class PlayerDB:
             modes={x['mode'] for x in observations}
             confirmed=modes-{'unknown','random_unverified'}
             mode='ai_or_mixed' if 'ai_or_mixed' in confirmed else ('conflict' if len(confirmed)>1 else next(iter(confirmed)) if confirmed else 'random_unverified' if 'random_unverified' in modes else 'unknown')
+            from .playstyles import battle_intent
+            label=value.get('playstyle') if old else battle_intent(intent)
             value=dict(battle_schema=1,mode=mode,mode_conflict=len(confirmed)>1,latest=latest,observations=observations)
+            if label is not None:value['playstyle']=label
             data=payload(value)
             if old:
                 db.execute('UPDATE battles SET payload=? WHERE region=? AND account=? AND battle=?',(data,*ident,b))
@@ -234,6 +237,10 @@ class DataServices:
         self.inventory=InventoryData(self.player,self.catalogue,self.reconciler,self.garage)
         from .research import ResearchData
         self.research=ResearchData(root,self.player,self.catalogue,self.reconciler,self.garage)
+        from .playstyles import PlaystyleData
+        from .suitability import SuitabilityData
+        self.playstyles=PlaystyleData(root,self.player,self.log)
+        self.suitability=SuitabilityData(self.catalogue,self.reconciler,self.garage)
         self.player_summary=self.player.status()
         if self.player.error:log.error('Database','PLAYER_DB_FAILED','Player database unavailable; original preserved')
         else:log.normal('Database','PLAYER_DB_READY','Player database schema 1 available')
@@ -279,6 +286,13 @@ class DataServices:
         return result
     def read_service(self,name,*args,**kw):
         # No arbitrary SQL or caller-selected account. Absent data stays absent.
+        if name=='core_data_playstyle_definitions':
+            from .playstyles import definitions
+            return definitions()
+        if name=='core_data_playstyle_snapshot':return self.playstyles.snapshot(*args,**kw)
+        if name=='core_data_suitability_snapshot':return self.suitability.snapshot(*args,**kw)
+        if name=='core_data_suitability_assess':return self.suitability.assess(*args,**kw)
+        if name=='core_data_suitability_progression':return self.suitability.progression(*args,**kw)
         if name=='core_data_research_snapshot':return self.research.snapshot(*args,**kw)
         if name=='core_data_research_path':return self.research.path(*args,**kw)
         if name=='core_data_research_image':return self.research.image(*args,**kw)

@@ -54,7 +54,7 @@ class Window(QMainWindow,UpdatePage):
                 elif name=='Modules': self.modules_page(pl)
                 elif name=='Updates': self.updates_page(pl)
                 elif name in self.runtime.pages: pass
-                elif name in ('Garage','Crew','Depot','Research'):pl.addWidget(label(name+' module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
+                elif name in ('Garage','Crew','Depot','Research','Playstyles'):pl.addWidget(label(name+' module not active — install through Updates or enable it in Modules.','muted'));pl.addStretch()
                 else: pl.addWidget(label('Unavailable — planned for '+MILESTONES[name],'muted')); pl.addStretch()
         extensions=[name for name in self.runtime.pages if name not in self.pages]
         if extensions:
@@ -93,6 +93,10 @@ class Window(QMainWindow,UpdatePage):
         if name=='Settings':self.checks['follow_vehicle'].setChecked(self.settings.flag('follow_vehicle'))
     def overview(self,l):
         self.account_label=label('No account connected','heading');l.addWidget(self.account_label);self.balance_label=label('Credits —    Free XP —    Gold —    Bonds —','muted');l.addWidget(self.balance_label); l.addWidget(label('Next action: Application setup. Advisor functionality not installed.'))
+        from .playstyles import Selector
+        from src.core.playstyles import definitions
+        self.playstyle_selector=Selector(definitions(),self.data.playstyles.snapshot,self.data.playstyles.set,self.data.playstyles.select_account)
+        l.addWidget(self.playstyle_selector)
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
         self.module_health=label(self.runtime.summary(),'muted'); l.addWidget(self.module_health)
         self.db_health=label('Database: checking…','muted'); l.addWidget(self.db_health)
@@ -670,7 +674,7 @@ class Window(QMainWindow,UpdatePage):
                 try:atomic_text(Path(path),preview.toPlainText()); self.statusBar().showMessage('Report saved',3000)
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
-        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates(); self.refresh_connector(); self.refresh_reference()
+        self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates(); self.refresh_connector(); self.refresh_reference(); self.playstyle_selector.refresh()
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
