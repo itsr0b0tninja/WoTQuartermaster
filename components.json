@@ -2,64 +2,76 @@
   "schema": 2,
   "components": {
     "desktop": {
-      "version": "A-v0.3.3",
+      "version": "A-v0.4.0",
       "asset": "WoTQuartermaster.exe",
-      "release": "A-v0.3.3",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.3/WoTQuartermaster.exe",
-      "size": 52215053,
-      "sha256": "adc43ee023be4737f0073aeb64b35073016acc79c7abcc312ba47cd617f43ac1",
-      "min_core": "A-v0.3.2.1",
-      "max_core": "A-v0.3.3",
+      "release": "A-v0.4.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/WoTQuartermaster.exe",
+      "size": 52265485,
+      "sha256": "e06dbf871318a84616600c15a277c6746426410be6330b9dad39e9edcfcc8fcd",
+      "min_core": "A-v0.3.3",
+      "max_core": "A-v0.4.0",
       "player_schema": 1,
-      "notes": "Research; Connector 0.1.11 unchanged."
+      "notes": "Playstyles and compatible modules; live acceptance pending."
     },
     "module:garage": {
-      "version": "0.1.4",
+      "version": "0.1.5",
       "asset": "garage.qmodule",
-      "release": "A-v0.3.3",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.3/garage.qmodule",
+      "release": "A-v0.4.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/garage.qmodule",
       "size": 25012,
-      "sha256": "661f126fc1e47aa4fdaabc729b64ccabbec901d715e7add7ce7964bdf7c59ee9",
-      "min_core": "A-v0.3.3",
-      "max_core": "A-v0.3.4",
+      "sha256": "1722bab789dc22499ccc3d72b8b086abf5bd09a0262e1c16468a754cbd657034",
+      "min_core": "A-v0.4.0",
+      "max_core": "A-v0.4.3",
       "player_schema": 1,
-      "notes": "Optional Research tab; existing views retained."
+      "notes": "Playstyles and compatible modules; live acceptance pending."
     },
     "module:crew": {
-      "version": "0.1.0",
+      "version": "0.1.1",
       "asset": "crew.qmodule",
-      "release": "A-v0.3.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.1/crew.qmodule",
+      "release": "A-v0.4.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/crew.qmodule",
       "size": 25677,
-      "sha256": "26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581",
-      "min_core": "A-v0.3.1",
-      "max_core": "A-v0.3.4",
+      "sha256": "824672311413947a086f9ce5e2a480c5418826964cb1600802ac2554d5cd75e8",
+      "min_core": "A-v0.4.0",
+      "max_core": "A-v0.4.3",
       "player_schema": 1,
-      "notes": "Roster, barracks and perk reference; shared data."
+      "notes": "Playstyles and compatible modules; live acceptance pending."
     },
     "module:inventory": {
-      "version": "0.1.1",
+      "version": "0.1.2",
       "asset": "inventory.qmodule",
-      "release": "A-v0.3.2.1",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.2.1/inventory.qmodule",
+      "release": "A-v0.4.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/inventory.qmodule",
       "size": 24340,
-      "sha256": "c95bc7666ae985ab0247773b8e9c596f05359d20d51202044ff3ce171b54e1d1",
-      "min_core": "A-v0.3.2.1",
-      "max_core": "A-v0.3.4",
+      "sha256": "df6c57df454ca916979422f61b88c352e7c00d7163292eea8dffac5616de6a0d",
+      "min_core": "A-v0.4.0",
+      "max_core": "A-v0.4.3",
       "player_schema": 1,
-      "notes": "Inventory presentation and quantities; read-only."
+      "notes": "Playstyles and compatible modules; live acceptance pending."
     },
     "module:research": {
-      "version": "0.1.0",
+      "version": "0.1.1",
       "asset": "research.qmodule",
-      "release": "A-v0.3.3",
-      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.3.3/research.qmodule",
+      "release": "A-v0.4.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/research.qmodule",
       "size": 20795,
-      "sha256": "43e8b2019bfda7e2b345541e6c6748ba7bb2838788e2f5ff9844947ae4889afc",
-      "min_core": "A-v0.3.3",
-      "max_core": "A-v0.3.4",
+      "sha256": "f357f4f2d94c605203f51e52eb557d6b85adad21e103d635875563b620a1b49b",
+      "min_core": "A-v0.4.0",
+      "max_core": "A-v0.4.3",
       "player_schema": 1,
-      "notes": "Read-only shared research catalogue and cost calculations."
+      "notes": "Playstyles and compatible modules; live acceptance pending."
+    },
+    "module:playstyles": {
+      "version": "0.1.0",
+      "asset": "playstyles.qmodule",
+      "release": "A-v0.4.0",
+      "url": "https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/A-v0.4.0/playstyles.qmodule",
+      "size": 510,
+      "sha256": "facfabbd14854e235dba222b81a56be95e54aa1e2c2d238f980e55eb473ebf65",
+      "min_core": "A-v0.4.0",
+      "max_core": "A-v0.4.3",
+      "player_schema": 1,
+      "notes": "Playstyles and compatible modules; live acceptance pending."
     }
   }
 }
