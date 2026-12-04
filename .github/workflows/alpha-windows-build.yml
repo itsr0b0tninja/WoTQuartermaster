@@ -1,12 +1,15 @@
 name: Alpha Windows test and build
-# Manual test/build only; A-v0.3.3 verified and published.
+# Approved A-v0.4.0 Playstyles; publish only tested packages.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
 concurrency:
   group: alpha-release
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
   actions: read
 jobs:
   connector:
@@ -82,12 +85,12 @@ jobs:
       - name: Compile portable executable
         timeout-minutes: 8
         run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster --hidden-import html --add-data "connector/wot_companion_connector.wotmod;connector" alpha_main.py
-      - name: Package independent official Research and Garage modules
+      - name: Package independent official modules
         shell: pwsh
         run: |
-          python -c "from pathlib import Path; from src.core.modules import make_package,Package; pairs=[('research','Research','0.1.0'),('garage','Garage','0.1.4')]; [(Path('dist')/(mid+'.qmodule')).write_bytes(make_package(mid,name,Path('modules',mid,mid+'.py').read_text(encoding='utf-8'),release=version,min_core='0.3.3',max_core='0.3.4')) for mid,name,version in pairs]; assert all(Package.parse((Path('dist')/(mid+'.qmodule')).read_bytes()).version==version for mid,name,version in pairs)"
+          python -c "from pathlib import Path; from src.core.modules import make_package,Package; pairs=[('garage','Garage','0.1.5'),('crew','Crew','0.1.1'),('inventory','Inventory','0.1.2'),('research','Research','0.1.1'),('playstyles','Playstyles','0.1.0')]; [(Path('dist')/(mid+'.qmodule')).write_bytes(make_package(mid,name,Path('modules',mid,mid+'.py').read_text(encoding='utf-8'),release=version,min_core='0.4.0',max_core='0.4.3')) for mid,name,version in pairs]; assert all(Package.parse((Path('dist')/(mid+'.qmodule')).read_bytes()).version==version for mid,name,version in pairs)"
           if ($LASTEXITCODE -ne 0) { throw 'Module package failed' }
-          foreach ($asset in @('research.qmodule','garage.qmodule')) {
+          foreach ($asset in @('garage.qmodule','crew.qmodule','inventory.qmodule','research.qmodule','playstyles.qmodule')) {
             $hash = (Get-FileHash -Algorithm SHA256 "dist/$asset").Hash.ToLower()
             "$hash  $asset" | Set-Content -Encoding ascii "dist/$asset.sha256"
           }
@@ -118,28 +121,29 @@ jobs:
         run: |
           $env:PYTHONPATH = "$PWD"
           python tests/compiled_update_smoke.py dist/WoTQuartermaster.exe
-      - name: Compiled upgrade from released A-v0.3.2.1
+      - name: Compiled upgrade from released A-v0.3.3
         timeout-minutes: 7
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $old = Join-Path $env:RUNNER_TEMP 'qm-alpha-0321-baseline'
-          $oldsrc = Join-Path $env:RUNNER_TEMP 'qm-alpha-0321-source'
-          gh release download A-v0.3.2.1 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -p inventory.qmodule -D "$old"
+          $old = Join-Path $env:RUNNER_TEMP 'qm-alpha-033-baseline'
+          $oldsrc = Join-Path $env:RUNNER_TEMP 'qm-alpha-033-source'
+          gh release download A-v0.3.3 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -p garage.qmodule -p research.qmodule -D "$old"
           if ($LASTEXITCODE -ne 0) { throw 'Baseline release unavailable' }
-          gh release download A-v0.3.2 -R itsr0b0tninja/WoTQuartermaster -p garage.qmodule -D "$old"
-          if ($LASTEXITCODE -ne 0) { throw 'Prior Garage unavailable' }
+          gh release download A-v0.3.2.1 -R itsr0b0tninja/WoTQuartermaster -p inventory.qmodule -D "$old"
+          if ($LASTEXITCODE -ne 0) { throw 'Prior Inventory unavailable' }
           gh release download A-v0.3.1 -R itsr0b0tninja/WoTQuartermaster -p crew.qmodule -D "$old"
           if ($LASTEXITCODE -ne 0) { throw 'Prior Crew unavailable' }
-          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne '113109a691547894b0dd5e841eb1c0c87b20867df2f2de9718dea7eed698f349') { throw 'Baseline hash mismatch' }
-          if ((Get-FileHash "$old/garage.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '1474cb3f6827efe5cdd369735a4c753e69047cb5c69384765f95dbf2a5f5c9fe') { throw 'Prior Garage hash mismatch' }
-          if ((Get-FileHash "$old/inventory.qmodule" -Algorithm SHA256).Hash.ToLower() -ne 'c95bc7666ae985ab0247773b8e9c596f05359d20d51202044ff3ce171b54e1d1') { throw 'Prior Inventory hash mismatch' }
-          if ((Get-FileHash "$old/crew.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581') { throw 'Prior Crew hash mismatch' }
-          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" fa930901336950a256c8e671ef24cae79db67e9c
+          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne 'adc43ee023be4737f0073aeb64b35073016acc79c7abcc312ba47cd617f43ac1') { throw 'WoTQuartermaster.exe baseline hash mismatch' }
+          if ((Get-FileHash "$old/garage.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '661f126fc1e47aa4fdaabc729b64ccabbec901d715e7add7ce7964bdf7c59ee9') { throw 'garage.qmodule baseline hash mismatch' }
+          if ((Get-FileHash "$old/research.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '43e8b2019bfda7e2b345541e6c6748ba7bb2838788e2f5ff9844947ae4889afc') { throw 'research.qmodule baseline hash mismatch' }
+          if ((Get-FileHash "$old/inventory.qmodule" -Algorithm SHA256).Hash.ToLower() -ne 'c95bc7666ae985ab0247773b8e9c596f05359d20d51202044ff3ce171b54e1d1') { throw 'inventory.qmodule baseline hash mismatch' }
+          if ((Get-FileHash "$old/crew.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '26154e5a7c800aabdf633ce30774b2fbd4284afce583db89735857b2a1542581') { throw 'crew.qmodule baseline hash mismatch' }
+          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" ba3dbc32f3e68ee6f627df37e3621ea63b989923
           if ($LASTEXITCODE -ne 0) { throw 'Baseline source unavailable' }
           Expand-Archive "$env:RUNNER_TEMP/qm-old-source.zip" "$oldsrc"
-          python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc" "$old/garage.qmodule" "$PWD/dist/garage.qmodule" "$PWD/dist/research.qmodule" "$old/inventory.qmodule" "$old/crew.qmodule"
+          python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc" "$old/garage.qmodule" "$old/research.qmodule" "$old/inventory.qmodule" "$old/crew.qmodule" "$PWD/dist/garage.qmodule" "$PWD/dist/research.qmodule" "$PWD/dist/inventory.qmodule" "$PWD/dist/crew.qmodule" "$PWD/dist/playstyles.qmodule"
           if ($LASTEXITCODE -ne 0) { throw 'Compiled cross-version upgrade failed' }
       - uses: actions/upload-artifact@v4
         with:
@@ -148,9 +152,72 @@ jobs:
             dist/WoTQuartermaster.exe
             dist/WoTQuartermaster.exe.sha256
             dist/resolved-build-dependencies.txt
-            dist/research.qmodule
-            dist/research.qmodule.sha256
             dist/garage.qmodule
             dist/garage.qmodule.sha256
+            dist/crew.qmodule
+            dist/crew.qmodule.sha256
+            dist/inventory.qmodule
+            dist/inventory.qmodule.sha256
+            dist/research.qmodule
+            dist/research.qmodule.sha256
+            dist/playstyles.qmodule
+            dist/playstyles.qmodule.sha256
           if-no-files-found: error
 
+  publish:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: WoTQuartermaster-alpha-test-build
+          path: dist
+      - name: Verify and publish tested release
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=A-v0.4.0
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          grep -Fx "VERSION = '$tag'" src/core/foundation.py
+          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule; do
+            (cd dist && tr -d '\r' < "$asset.sha256" | sha256sum -c -)
+          done
+          jq -e '.components.desktop.version=="A-v0.3.3" and .components.desktop.sha256=="adc43ee023be4737f0073aeb64b35073016acc79c7abcc312ba47cd617f43ac1"' components.json
+          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
+          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 dist/garage.qmodule dist/garage.qmodule.sha256 dist/crew.qmodule dist/crew.qmodule.sha256 dist/inventory.qmodule dist/inventory.qmodule.sha256 dist/research.qmodule dist/research.qmodule.sha256 dist/playstyles.qmodule dist/playstyles.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Playstyles" --notes 'Five primary playstyles, ten specialisations, account preferences, battle-start intent, dynamic suitability. Connector 0.1.12. Update All, close WoT before installing Connector. Live acceptance pending. All rankings provisional; no private data distributed.' --prerelease --latest=false
+          git fetch origin "refs/tags/$tag:refs/tags/$tag"
+          test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/verified-release"
+          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule; do
+            gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern "$asset" --dir "$RUNNER_TEMP/verified-release"
+            cmp "dist/$asset" "$RUNNER_TEMP/verified-release/$asset"
+          done
+          python - <<'PY'
+          import json,hashlib,pathlib
+          p=pathlib.Path('components.json')
+          m=json.loads(p.read_text())
+          tag='A-v0.4.0'
+          pairs=[["garage","Garage","0.1.5"],["crew","Crew","0.1.1"],["inventory","Inventory","0.1.2"],["research","Research","0.1.1"],["playstyles","Playstyles","0.1.0"]]
+          def entry(asset,version,lo,hi):
+              raw=(pathlib.Path('dist')/asset).read_bytes()
+              return dict(version=version,asset=asset,release=tag,url='https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/'+tag+'/'+asset,size=len(raw),sha256=hashlib.sha256(raw).hexdigest(),min_core=lo,max_core=hi,player_schema=1,notes='Playstyles and compatible modules; live acceptance pending.')
+          m['components']['desktop']=entry('WoTQuartermaster.exe',tag,'A-v0.3.3',tag)
+          for mid,name,version in pairs:m['components']['module:'+mid]=entry(mid+'.qmodule',version,tag,'A-v0.4.3')
+          p.write_text(json.dumps(m,indent=2)+'\n')
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add components.json
+          git commit -m 'Advertise verified A-v0.4.0 release'
+          git push origin HEAD:main
+          git fetch origin main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
+          echo "VERIFIED_RELEASE_PUBLISHED $tag"
