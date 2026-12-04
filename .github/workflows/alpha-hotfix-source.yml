@@ -1,0 +1,26 @@
+name: Alpha hotfix source transfer
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-hotfix-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: alpha-hotfix-source
+  cancel-in-progress: true
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f05a9af4b4b86295b6a4c711cc28796703cf631b
+      - run: git archive --format=zip -o /tmp/alpha-source.zip HEAD src modules tests connector .github requirements-alpha.txt alpha_main.py components.json README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alpha-hotfix-source
+          path: /tmp/alpha-source.zip
+          retention-days: 1
+          if-no-files-found: error
