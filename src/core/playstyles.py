@@ -96,17 +96,19 @@ class PlaystyleData:
         from .backups import inside
         region,account=ident
         if region not in ('eu','na','asia') or re.fullmatch(r'[a-f0-9]{24}',account) is None:return False
-        path=inside(self.root,'database/pending/playstyles/'+region+'/'+account+'.json')
-        path.parent.mkdir(parents=True,exist_ok=True)
+        path=None
         data=dict(schema=1,region=region,account=account,choice=value)
         encoded=json.dumps(data,sort_keys=True,separators=(',',':'),ensure_ascii=True)
         try:
+            path=inside(self.root,'database/pending/playstyles/'+region+'/'+account+'.json')
+            path.parent.mkdir(parents=True,exist_ok=True)
             if path.is_file() and path.stat().st_size<=8192 and path.read_text(encoding='utf-8')==encoded:return True
             atomic_text(path,encoded);return True
         except (OSError,ValueError):
             # Never knowingly leave an older choice available after a failed
             # update. Player preference is still safely stored in SQLite.
-            try:path.unlink(missing_ok=True)
+            try:
+                if path is not None:path.unlink(missing_ok=True)
             except OSError:pass
             self.log.error('Playstyles','PLAYSTYLE_MIRROR_FAILED','Preference saved; battle-start choice mirror unavailable')
             return False

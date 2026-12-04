@@ -36,3 +36,16 @@ class PlaystylesTests(unittest.TestCase):
                 with self.assertRaises(ValueError):service.set(('eu','a'*24),'scout','active_scout')
                 db.activate('eu','a'*24,'three');self.assertEqual(PlaystyleData(root,db,log).snapshot()['choice']['primary'],'scout')
             finally:log.close()
+
+    def test_battle_intent_immutable(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Paths(Path(d)/'portable').prepare().root;db=PlayerDB(root)
+            a=db.activate('eu','a'*24,'one')
+            def obs(n):return dict(digest=str(n)*64,quality='complete',observed_at=n,mode='random_unverified',data={'personal':{}})
+            scout=dict(primary='scout',profile_version=1)
+            fire=dict(primary='fire_support',profile_version=1)
+            self.assertEqual(db.observe_battle(a,'1',obs(1),intent=scout),'new')
+            self.assertEqual(db.observe_battle(a,'1',obs(2),intent=fire),'revision')
+            db.observe_battle(a,'2',obs(3));db.observe_battle(a,'2',obs(4),intent=fire)
+            b=dict(db.battles(a))
+            self.assertEqual(b['1']['playstyle'],scout);self.assertNotIn('playstyle',b['2'])

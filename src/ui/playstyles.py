@@ -1,4 +1,5 @@
 """Shared account-scoped playstyle selector and read-only suitability page."""
+import time
 from PySide6.QtCore import Qt,QTimer
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QHBoxLayout,QComboBox,QLabel,QPushButton,QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QLineEdit)
 
@@ -58,7 +59,7 @@ class Selector(QWidget):
 
 class PlaystylesPage(QWidget):
     def __init__(self,ctx):
-        super().__init__();self.ctx=ctx;self.job=None;self.token=None;self.data={};self.requested=None;self.force=True
+        super().__init__();self.ctx=ctx;self.job=None;self.token=None;self.data={};self.requested=None;self.force=True;self.next_refresh=0
         self.defs=ctx.service('core_data_playstyle_definitions');layout=QVBoxLayout(self)
         self.selector=Selector(self.defs,lambda:ctx.service('core_data_playstyle_snapshot'),ctx.set_playstyle,ctx.select_playstyle_account,self.invalidate);layout.addWidget(self.selector)
         self.weights=label();layout.addWidget(self.weights);self.destination=label('Choose a playstyle.');layout.addWidget(self.destination)
@@ -79,8 +80,8 @@ class PlaystylesPage(QWidget):
             except Exception:r=None
             self.job=None
             if self.requested==token and isinstance(r,dict):self.data=r;self.render()
-        if primary and self.force and self.job is None and self.isVisible():
-            self.force=False;self.requested=token;self.note.setText('Calculating suitability…')
+        if primary and (self.force or time.monotonic()>=self.next_refresh) and self.job is None and self.isVisible():
+            self.force=False;self.next_refresh=time.monotonic()+20;self.requested=token;self.note.setText('Calculating suitability…')
             try:self.job=self.ctx.data_task('suitability','core_data_suitability_snapshot',primary,account)
             except Exception:self.note.setText('Suitability unavailable; refresh to retry.')
     def render(self,*_):

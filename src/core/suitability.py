@@ -218,6 +218,8 @@ class SuitabilityData:
                 if requested:self.reconciler.queue_suitability(requested,cancel)
             return (vehicles,configs,stuns),self.ranks[primary]
     def snapshot(self,primary,account=None,cancel=None):
+        with self.lock:return self._snapshot(primary,account,cancel)
+    def _snapshot(self,primary,account=None,cancel=None):
         value=self.reference(primary,cancel)
         if value is None:return dict(status='Reference catalogue unavailable',vehicles=[],destination=None)
         model,(ranking,ref)=value;vehicles,configs,stuns=model
@@ -225,7 +227,7 @@ class SuitabilityData:
         pending=sum(is_arty(tree[int(t['identity'])])==(primary=='artillery_support') for t in info.get('requests',[]) if int(t['identity']) in tree)
         unavailable=sum(is_arty(tree[i])==(primary=='artillery_support') for i in info.get('incomplete',set()) if i in tree)
         status='Provisional module-only estimates; load limits unverified'
-        if info.get('stale'):status+='; reference update not reconciled'
+        if info.get('stale'):status+='; historical reference / update not reconciled'
         if pending or unavailable:status+=f'; {pending} exact configurations awaiting refresh; {unavailable} affected vehicles incomplete'
         result=dict(status=status,vehicles=ranking,destination=ranking[0] if ranking else None,eligible=len(tree),configurations=sum(len(configs.get(i,[])) for i in tree),pending=pending,incomplete=unavailable)
         try:
@@ -314,7 +316,7 @@ def effective_model(base,pack,reconciler,cancel=None):
     """
     from . import reference_apply
     vehicles,configs,stuns,edges=base
-    if not reconciler.path.exists():return base,{}
+    if not reconciler.path.exists():return base,{'stale':True}
     vehicles=dict(vehicles);configs=dict(configs);stuns=dict(stuns);edges=list(edges)
     changed=set();components=set();shells=set();contexts={};removed=set();results={};requests=[];incomplete=set();blocked=set();main_pending=False
     with closing(reconciler.connect()) as db:
