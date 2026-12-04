@@ -2,9 +2,6 @@ name: Alpha Windows test and build
 # Approved A-v0.4.0.1 hotfix; publish only after regression and upgrade tests.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/alpha-windows-build.yml']
 concurrency:
   group: alpha-release
   cancel-in-progress: true
