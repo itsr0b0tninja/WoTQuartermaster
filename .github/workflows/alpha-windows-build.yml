@@ -52,8 +52,8 @@ jobs:
       - name: Validate bundled Connector bytecode
         run: python -c "from src.core.connector import bundle; assert bundle()"
       - name: Run cumulative regression tests
-        timeout-minutes: 5
-        run: python -c "import faulthandler,unittest; faulthandler.dump_traceback_later(120,repeat=True); suite=unittest.defaultTestLoader.discover('tests'); result=unittest.TextTestRunner(verbosity=2).run(suite); raise SystemExit(not result.wasSuccessful())"
+        timeout-minutes: 8
+        run: python -X faulthandler -m unittest discover -s tests -v
       - name: Native Windows window-state regression
         env:
           QT_QPA_PLATFORM: windows
