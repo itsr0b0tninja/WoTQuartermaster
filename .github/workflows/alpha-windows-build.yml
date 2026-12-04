@@ -1,15 +1,12 @@
 name: Alpha Windows test and build
-# Approved A-v0.4.0 Playstyles; publish only tested packages.
+# Manual test/build only; A-v0.4.0 verified and published.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/alpha-windows-build.yml']
 concurrency:
   group: alpha-release
   cancel-in-progress: true
 permissions:
-  contents: write
+  contents: read
   actions: read
 jobs:
   connector:
@@ -164,60 +161,3 @@ jobs:
             dist/playstyles.qmodule.sha256
           if-no-files-found: error
 
-  publish:
-    needs: windows
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@v4
-        with:
-          name: WoTQuartermaster-alpha-test-build
-          path: dist
-      - name: Verify and publish tested release
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag=A-v0.4.0
-          git fetch origin main
-          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
-          grep -Fx "VERSION = '$tag'" src/core/foundation.py
-          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule; do
-            (cd dist && tr -d '\r' < "$asset.sha256" | sha256sum -c -)
-          done
-          jq -e '.components.desktop.version=="A-v0.3.3" and .components.desktop.sha256=="adc43ee023be4737f0073aeb64b35073016acc79c7abcc312ba47cd617f43ac1"' components.json
-          if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
-          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 dist/garage.qmodule dist/garage.qmodule.sha256 dist/crew.qmodule dist/crew.qmodule.sha256 dist/inventory.qmodule dist/inventory.qmodule.sha256 dist/research.qmodule dist/research.qmodule.sha256 dist/playstyles.qmodule dist/playstyles.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Playstyles" --notes 'Five primary playstyles, ten specialisations, account preferences, battle-start intent, dynamic suitability. Connector 0.1.12. Update All, close WoT before installing Connector. Live acceptance pending. All rankings provisional; no private data distributed.' --prerelease --latest=false
-          git fetch origin "refs/tags/$tag:refs/tags/$tag"
-          test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/verified-release"
-          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule; do
-            gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern "$asset" --dir "$RUNNER_TEMP/verified-release"
-            cmp "dist/$asset" "$RUNNER_TEMP/verified-release/$asset"
-          done
-          python - <<'PY'
-          import json,hashlib,pathlib
-          p=pathlib.Path('components.json')
-          m=json.loads(p.read_text())
-          tag='A-v0.4.0'
-          pairs=[["garage","Garage","0.1.5"],["crew","Crew","0.1.1"],["inventory","Inventory","0.1.2"],["research","Research","0.1.1"],["playstyles","Playstyles","0.1.0"]]
-          def entry(asset,version,lo,hi):
-              raw=(pathlib.Path('dist')/asset).read_bytes()
-              return dict(version=version,asset=asset,release=tag,url='https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/'+tag+'/'+asset,size=len(raw),sha256=hashlib.sha256(raw).hexdigest(),min_core=lo,max_core=hi,player_schema=1,notes='Playstyles and compatible modules; live acceptance pending.')
-          m['components']['desktop']=entry('WoTQuartermaster.exe',tag,'A-v0.3.3',tag)
-          for mid,name,version in pairs:m['components']['module:'+mid]=entry(mid+'.qmodule',version,tag,'A-v0.4.3')
-          p.write_text(json.dumps(m,indent=2)+'\n')
-          PY
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add components.json
-          git commit -m 'Advertise verified A-v0.4.0 release'
-          git push origin HEAD:main
-          git fetch origin main
-          test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"
-          echo "VERIFIED_RELEASE_PUBLISHED $tag"
