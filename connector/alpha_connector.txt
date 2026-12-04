@@ -8,7 +8,7 @@ import re
 import xml.etree.ElementTree as ET
 import BigWorld
 
-VERSION = '0.1.11'
+VERSION = '0.1.12'
 INTERVAL = 5.0
 DEBOUNCE = 0.75
 try:
@@ -869,13 +869,31 @@ class BattleCollector(object):
             try:event-=cb
             except Exception:pass
         self.hooks={}
+    def playstyle_intent(self,account):
+        try:
+            self.folder(account,'awaiting')
+            region=self.cfg[1]
+            path=os.path.join(os.path.dirname(os.path.dirname(self.base)),'playstyles',region,account+'.json')
+            p=path
+            while p and p!=os.path.dirname(p):
+                if os.path.islink(p):return None
+                p=os.path.dirname(p)
+            with open(path,'rb') as f:raw=f.read(8193)
+            if len(raw)>8192:return None
+            data=json.loads(raw)
+            if data.get('schema')!=1 or data.get('account')!=account or data.get('region')!=region:return None
+            c=data.get('choice')
+            if not isinstance(c,dict) or type(c.get('profile_version')) is not int or c['profile_version']!=1:return None
+            if c.get('primary') not in ('scout','mobile_fighter','fire_support','frontline_fighter','artillery_support'):return None
+            return dict(primary=c['primary'],profile_version=1)
+        except Exception:return None
     def remember(self,account,aid,now=None):
         aid=battle_id(aid);now=time.time() if now is None else now
         path=os.path.join(self.folder(account,'awaiting'),aid+'.json')
         if os.path.exists(path):return
         _,region,token,patch=self.cfg
         atomic_write(path,dict(schema=1,account=account,region=region,installation=token,
-                               game_version=patch,battle_id=aid,started_at=now,attempts=0,next_at=now+30,retry_version=VERSION),durable=True)
+                               game_version=patch,battle_id=aid,started_at=now,attempts=0,next_at=now+30,retry_version=VERSION,playstyle=self.playstyle_intent(account)),durable=True)
     def arena_ready(self,*args,**kwargs):
         if not self.active:return
         try:

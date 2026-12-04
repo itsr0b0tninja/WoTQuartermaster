@@ -10,8 +10,8 @@ from .backups import unsafe
 from . import updater
 from .battle_inbox import BattleInbox
 
-VERSION='0.1.11'
-SUPPORTED_VERSIONS={'0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10',VERSION}
+VERSION='0.1.12'
+SUPPORTED_VERSIONS={'0.1.5','0.1.6','0.1.7','0.1.8','0.1.9','0.1.10','0.1.11',VERSION}
 MOD='wot_companion_connector.wotmod'
 MEMBER='res/scripts/client/gui/mods/mod_wot_companion_connector.pyc'
 REGIONS=('eu','na','asia')
@@ -286,6 +286,10 @@ class Connector:
         if cancel.is_set():return self.report('Collection cancelled')
         if self.scope is None or (self.scope.region,self.scope.account,self.scope.session)!=(m['region'],key,s['session']):
             self.scope=self.player.activate(m['region'],key,s['session']);self.last_coverage=None
+            try:
+                from .playstyles import PlaystyleData
+                PlaystyleData(self.root,self.player,self.log).sync((m['region'],key))
+            except Exception:self.log.debug('Playstyles','PLAYSTYLE_MIRROR_FAILED','Battle-start preference mirror unavailable')
             self.log.normal('Connector','ACCOUNT_CONNECTED','Account recognised in configured region')
         records=[]
         # Keep last known complete sections separate from new partial observations.
@@ -360,7 +364,7 @@ class Connector:
             prev=self.player.read(self.scope,kind,k)
             if prev is None or prev['value']!=v or prev['quality']!=q:changed.append((kind,k,v,q))
         if changed:
-            self.player.write(self.scope,self.player.revision(self.scope),changed)
+            with self.player.lock:self.player.write(self.scope,self.player.revision(self.scope),changed)
             self.log.debug('Connector','SNAPSHOT_SAVED',f'{len(changed)} changed account records persisted')
         if health!=self.last_coverage:
             if 'sections' in data:
@@ -370,7 +374,7 @@ class Connector:
             self.last_coverage=health
         battle_summary=self.battle_inbox.collect(self.scope,m,data.get('battle_collection'),cancel,now)
         self.last=(*marker,s['revision']);self.last_digest=digest
-        if self.reconciler is not None and m['version'] in ('0.1.8',VERSION):
+        if self.reconciler is not None and m['version'] in ('0.1.8','0.1.9','0.1.10','0.1.11',VERSION):
             try:self.reconciler.exchange(self.folder,game,m,s,now,cancel)
             except Exception as exc:self.log.error('Catalogue','REFERENCE_EXCHANGE_DEFERRED','Targeted game request deferred; account collection retained',exception=exc)
         partial=rows is None or bool(diagnostics) or any(v in ('partial','unavailable','stale') for v in coverage.values())

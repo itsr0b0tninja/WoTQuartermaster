@@ -149,7 +149,16 @@ class BattleInbox:
                     # Fence DB commit and acknowledgement against backup.
                     # DB failures retain the valid observation for retry.
                     with self.player.lock:
-                        result=self.player.observe_battle(scope,battle,obs)
+                        marker=pending/(battle+'.json')
+                        intent=None
+                        try:
+                            from .connector import obj
+                            from .playstyles import battle_intent
+                            if not unsafe(marker):
+                                data=obj(read_bytes(marker,8192))
+                                if (data.get('schema')==1 and data.get('account')==scope.account and data.get('region')==scope.region and str(data.get('battle_id'))==str(battle) and origins.get(data.get('installation'))==data.get('game_version') and type(data.get('started_at')) in (float,int) and 0<=data['started_at']<=obs['observed_at']+300):intent=battle_intent(data.get('playstyle'))
+                        except (OSError,ValueError,TypeError,KeyError,AttributeError):pass
+                        result=self.player.observe_battle(scope,battle,obs,intent=intent)
                         if result=='new':imported+=1
                         elif result=='revision':revised+=1
                         else:duplicates+=1

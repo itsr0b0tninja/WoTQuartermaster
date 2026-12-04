@@ -534,6 +534,21 @@ class Reconciler:
                 else:out.append(section+'/'+str(path)+': '+str(detail))
         return out
 
+    def queue_suitability(self,requests,cancel=None):
+        """Bounded exact recalculations for changed reference configurations."""
+        if not self.path.exists():return
+        with self.lock,closing(self.connect()) as db:
+            meta=self.active(db)
+            if not meta or not self.active(db,Path(meta['game'])):return
+            if db.execute("SELECT 1 FROM tasks WHERE status='pending' AND json_extract(request,'$.category')!='configurations' LIMIT 1").fetchone():return
+            count=db.execute("SELECT count(*) FROM tasks WHERE status='pending' AND json_extract(request,'$.category')='configurations'").fetchone()[0]
+            added=0
+            for task in requests:
+                if count+added>=32 or (cancel is not None and cancel.is_set()):break
+                if task.get('category')!='configurations':continue
+                shape_task(task);key=task_key(task)
+                added+=db.execute("INSERT OR IGNORE INTO tasks(key,request,status) VALUES(?,?,'pending')",(key,dump(task))).rowcount
+            if added:db.commit();self.refresh_status(db)
     def apply_response(self,db,request,response,now):
         if not isinstance(response,dict) or set(response)!={'request','results'} or response['request']!=request:raise ValueError('Wrong reference response')
         results=response['results'];tasks=request['tasks']
@@ -548,6 +563,8 @@ class Reconciler:
                 if cat=='vehicle_context':
                     if data.get('vehicle_id')!=int(ident) or not isinstance(data.get('catalogue'),dict) or not isinstance(data.get('context'),dict):raise ValueError('Wrong vehicle response for '+ident)
                     if (data['catalogue'].get('identity') or {}).get('intCD',{}).get('value')!=int(ident) or data['context'].get('vehicle_id')!=int(ident):raise ValueError('Wrong native vehicle identity for '+ident)
+                elif cat=='configurations':
+                    if data.get('modules')!=task['modules'] or data.get('status')!='calculated' or data.get('legality') not in ('native_component_checks_passed_load_unverified','native_component_checks_passed') or not isinstance(data.get('parameters'),dict) or not data['parameters']:raise ValueError('Wrong configuration response')
                 elif cat=='resolve':
                     ids=data.get('identities')
                     if not isinstance(ids,list) or not ids or len(ids)!=len(set(ids)) or (task['target']!='maps' and len(ids)!=1) or any(task_for(task['target'],v) is None for v in ids):raise ValueError('Unresolved native identity: '+ident)
@@ -562,6 +579,9 @@ class Reconciler:
         for item,result in zip(tasks,results):
             k=item['key'];task=item['task'];status=result['status'];data=result['data'];error=result['error']
             cat=task['category'];ident=task['identity'];pack=self.catalogue.pack
+            if cat=='configurations':
+                db.execute('UPDATE tasks SET status=?,result=?,error=? WHERE key=? AND status=?',(status,dump(data) if status=='observed' else None,error,k,'pending'))
+                continue
             reasons=db.execute('SELECT member,field FROM task_needs WHERE task=? ORDER BY member,field',(k,)).fetchall()
             fields=sorted({f for _,f in reasons}) or ['native record']
             missing=[];updates=0
@@ -613,7 +633,7 @@ class Reconciler:
         from .connector import read_bytes,obj,atomic_bytes
         if cancel.is_set() or not self.path.exists():return
         game=game_candidate(game)
-        if game is None or metadata['version'] not in ('0.1.8','0.1.9'):return
+        if game is None or metadata['version'] not in ('0.1.8','0.1.9','0.1.10','0.1.11','0.1.12'):return
         with self.lock,closing(self.connect()) as db:
             meta=self.active(db,game)
             if not meta:return
@@ -648,7 +668,7 @@ class Reconciler:
                         # calls. Retain the task and back off without discarding it.
                         db.execute("UPDATE tasks SET due=?,error='Request expired or session changed' WHERE key=? AND status='pending'",(now+min(120,10*max(1,db.execute('SELECT attempts FROM tasks WHERE key=?',(item['key'],)).fetchone()[0])),item['key']))
                     db.execute('DELETE FROM exchange');request=None
-                selected=db.execute("SELECT key,request FROM tasks WHERE status='pending' AND due<=? ORDER BY CASE WHEN json_extract(request,'$.category')='vehicle_context' THEN 0 WHEN json_extract(request,'$.category')='resolve' THEN 1 WHEN json_extract(request,'$.category')='configurations' THEN 3 WHEN json_extract(request,'$.category')='fitting' THEN 4 ELSE 2 END,key LIMIT 16",(now,)).fetchall()
+                selected=db.execute("SELECT key,request FROM tasks WHERE status='pending' AND due<=? AND (json_extract(request,'$.category')!='configurations' OR ?='0.1.12') ORDER BY CASE WHEN json_extract(request,'$.category')='vehicle_context' THEN 0 WHEN json_extract(request,'$.category')='resolve' THEN 1 WHEN json_extract(request,'$.category')='configurations' THEN 3 WHEN json_extract(request,'$.category')='fitting' THEN 4 ELSE 2 END,key LIMIT 16",(now,metadata['version'])).fetchall()
                 if selected:
                     request=dict(schema=1,id=uuid4().hex,revision=snapshot['revision'],expires=now+180,tasks=[dict(key=k,task=json.loads(v)) for k,v in selected],**binding)
                     db.execute('INSERT OR REPLACE INTO exchange VALUES(1,?)',(dump(request),))
