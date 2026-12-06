@@ -188,7 +188,7 @@ class PlayerDB:
             if label is not None:value['playstyle']=label
             data=payload(value)
             if old:
-                db.execute('UPDATE battles SET payload=? WHERE region=? AND account=? AND battle=?',(data,*ident,b))
+                db.execute('UPDATE battles SET payload=?,observed=? WHERE region=? AND account=? AND battle=?',(data,time.time(),*ident,b))
             else:
                 seq=db.execute('SELECT COALESCE(MAX(sequence),0)+1 FROM battles WHERE region=? AND account=?',ident).fetchone()[0]
                 db.execute('INSERT INTO battles VALUES(?,?,?,?,?,?)',(*ident,b,seq,time.time(),data))
@@ -197,7 +197,10 @@ class PlayerDB:
     def battle_summary(self,scope):
         with self.lock,self.connect() as db:
             ident=self._check(scope)
-            counts=dict(db.execute("SELECT COALESCE(json_extract(payload,'$.mode'),'unknown'),count(*) FROM battles WHERE region=? AND account=? GROUP BY 1",ident))
+            counts={};qualities={}
+            for mode,quality,n in db.execute("SELECT COALESCE(json_extract(payload,'$.mode'),'unknown'),COALESCE(json_extract(payload,'$.observations[' || COALESCE(json_extract(payload,'$.latest'),0) || '].quality'),'unknown'),count(*) FROM battles WHERE region=? AND account=? GROUP BY 1,2",ident):
+                counts[mode]=counts.get(mode,0)+n
+                qualities[quality]=qualities.get(quality,0)+n
             rows=db.execute('SELECT battle,payload FROM battles WHERE region=? AND account=? ORDER BY sequence DESC LIMIT 5',ident).fetchall()
             recent=[]
             for battle,raw in rows:
@@ -207,8 +210,8 @@ class PlayerDB:
                 personal=obs['data']['personal']
                 # Never silently sum multiple personal vehicles or avatar totals.
                 own=next(iter(personal.values())) if len(personal)==1 else {}
-                recent.append(dict(battle=battle,mode=value['mode'],quality=obs['quality'],credits=own.get('credits'),xp=own.get('xp'),revisions=len(value['observations'])))
-            return dict(total=sum(counts.values()),modes=counts,recent=recent)
+                recent.append(dict(battle=battle,mode=value['mode'],quality=obs['quality'],credits=own.get('credits'),xp=own.get('xp'),revisions=len(value['observations']),fields=sorted(own)))
+            return dict(total=sum(counts.values()),modes=counts,qualities=qualities,recent=recent)
     def battles(self,scope,limit=100):
         if type(limit) is not int or not 1<=limit<=1000:raise ValueError('Invalid limit')
         with self.lock,self.connect() as db:

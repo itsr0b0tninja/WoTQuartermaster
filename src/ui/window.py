@@ -67,6 +67,7 @@ class Window(QMainWindow,UpdatePage):
                 b=QPushButton(name); b.setCheckable(True); self.group.addButton(b); sl.addWidget(b); self.nav[name]=b; b.clicked.connect(lambda _,n=name:self.navigate(n))
                 page=QWidget(); pl=QVBoxLayout(page); pl.addWidget(label(name,'heading')); self.pages[name]=page; self.stack.addWidget(page)
         sl.addStretch(); layout.addWidget(label('ALPHA · Local data only','muted')); self.navigate('Overview'); self.restore_window();self.events.subscribe('crew_open_profile',self.open_crew_profile)
+        self.events.subscribe('battle_performance_open_history',self.open_performance_history)
         self.latency=QTimer(self); self.latency.setTimerType(Qt.TimerType.PreciseTimer); self.latency.timeout.connect(health.tick); self.monitor_closed=False
         QTimer.singleShot(0,self,self.start_latency_monitor)
         self.timer=QTimer(self); self.timer.timeout.connect(self.refresh); self.timer.start(2000)
@@ -79,6 +80,14 @@ class Window(QMainWindow,UpdatePage):
     def start_latency_monitor(self):
         if not self.monitor_closed:
             self.health.start_monitor(); self.latency.start(100)
+    def open_performance_history(self,value):
+        if not self.runtime.active('battle_performance') or 'Performance' not in self.runtime.pages:return
+        self.navigate('Performance')
+        page=self.module_widgets.get('Performance')
+        if page:
+            page.open_request=value
+            page.refresh()
+
     def open_crew_profile(self,value):
         if not self.runtime.active('crew') or 'Crew' not in self.runtime.pages:return
         if not isinstance(value,(list,tuple)) or len(value)!=2:return
@@ -234,6 +243,7 @@ class Window(QMainWindow,UpdatePage):
                 widget=rt.page(name)
                 if not isinstance(widget,QWidget):raise TypeError('Page factory must return QWidget')
                 layout.addWidget(widget); self.module_widgets[name]=widget
+                if name=='Performance':self.log.normal('Performance','BATTLE_PERFORMANCE_PAGE_READY','Battle Performance page created')
                 if name=='Garage':self.log.normal('Garage','GARAGE_PAGE_READY','Garage page created')
                 if name=='Crew':self.log.normal('Crew','CREW_PAGE_READY','Crew Roster, Barracks and Perk Reference page created')
                 if name=='Depot':self.log.normal('Inventory','INVENTORY_PAGE_READY','Inventory and depot page created')
@@ -413,6 +423,8 @@ class Window(QMainWindow,UpdatePage):
         if b:
             msg='Battle history: '+str(b.get('total','Unavailable'))+' saved for this account'
             if 'modes' in b:msg+='\n'+('; '.join(k+': '+str(v) for k,v in sorted(b['modes'].items())) or 'No battles recorded')
+            if b.get('qualities'):msg+='\nRecord quality: '+', '.join(f'{key} {count}' for key,count in sorted(b['qualities'].items()))
+            if b.get('recent'):msg+='\nLatest personal fields: '+(', '.join(b['recent'][0].get('fields',[])) or 'Unavailable')
             if 'awaiting' in b:msg+='\nAwaiting results: '+str(b['awaiting'])+' | Queued: '+str(b['queued'])+' | Quarantined: '+str(b['quarantined'])
             h=b.get('hook_health') or {}
             if h:msg+='\nHooks: '+(', '.join(h.get('hooks',[])) or 'Unavailable')+' | Capture errors: '+str(h.get('errors',0))

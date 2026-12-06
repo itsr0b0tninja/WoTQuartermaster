@@ -80,6 +80,7 @@ def main(argv=None):
                         if runtime.active('inventory') and 'Depot' in runtime.pages:window.ensure_module_page('Depot')
                         if runtime.active('research') and 'Research' in runtime.pages:window.ensure_module_page('Research')
                         if runtime.active('playstyles') and 'Playstyles' in runtime.pages:window.ensure_module_page('Playstyles')
+                        if runtime.active('battle_performance') and 'Performance' in runtime.pages:window.ensure_module_page('Performance')
                         updater.confirm_health(root,args.update_health,window)
                     except Exception as e:log.error('Updater','HEALTH_FAILED','Update health failed',exception=e);app.exit(1);return
                     def committed():

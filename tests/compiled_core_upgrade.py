@@ -94,6 +94,7 @@ def main():
         assert 'INVENTORY_PAGE_READY' in content and content.index('INVENTORY_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert 'RESEARCH_PAGE_READY' in content and content.index('RESEARCH_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert content.index('HEALTH_CONFIRMED')<content.index('REFERENCE_HASH_START')
+        assert 'BATTLE_PERFORMANCE_PAGE_READY' in content and content.index('BATTLE_PERFORMANCE_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         assert 'PLAYSTYLES_PAGE_READY' in content and content.index('PLAYSTYLES_PAGE_READY')<content.index('HEALTH_CONFIRMED'),content[-12000:]
         installed=u.read_json(root/'modules'/'installed-alpha.json')['modules']
         for mid,entry in entries.items():

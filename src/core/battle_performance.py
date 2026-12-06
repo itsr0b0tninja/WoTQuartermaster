@@ -1,5 +1,5 @@
 """Read-only personal performance calculations over logical PlayerDB battle rows."""
-from collections import Counter
+from collections import Counter, defaultdict
 from .playstyles import PROFILES
 
 RANDOM = frozenset(('random_pvp', 'ai_or_mixed'))
@@ -47,8 +47,29 @@ def project(battle, value):
         metrics['recorded_assistance'] = sum(assists)
         if metrics['damage'] is not None:
             metrics['combined_damage'] = metrics['damage'] + sum(assists)
+    economy={}
+    for name in set(own) | set(data.get('avatar',{})):
+        if not any(part in name.lower() for part in ('credit','xp','repair','autoload','autoequip')):
+            continue
+        source=[r[name] for r in (own,data.get('avatar',{})) if name in r]
+        if len(source)==2 and source[0]!=source[1]:
+            economy[name]={'status':'conflict','values':source}
+            for key,native in FIELDS.items():
+                if native==name:metrics[key]=None
+            continue
+        value=source[0]
+        economy[name]=value
+        if type(value) in (int,float):
+            metrics['economy.'+name]=value
+        elif isinstance(value,dict):
+            for currency,amount in value.items():
+                if type(amount) in (int,float):metrics['economy.'+name+'.'+currency]=amount
+    row['economy']=economy
+    row['outcome']=('Victory' if metrics.get('win') else 'Draw' if metrics.get('draw') else 'Defeat') if 'win' in metrics else 'Unknown'
+    row['team']=team if type(team) is int and team in (1,2) else None
     row.update(vehicle=vehicle, metrics=metrics, date=nonnegative(common.get('arenaCreateTime')) or None,
-               map=common.get('arenaTypeID'), raw=data, quality=latest['quality'],
+               map=common.get('arenaTypeID'), raw=data, quality=latest['quality'], source=latest.get('source'),
+               observed_at=latest.get('observed_at'), game_version=latest.get('game_version'),
                assistance_fields=len(assists), digest=latest['digest'])
     return row
 
@@ -113,16 +134,30 @@ class BattlePerformance:
         self.queries = {}
         self.defer = lambda: False
 
-    def snapshot(self, mode='random', vehicle=None, primary=None, period=None, map_id=None, nation=None, vehicle_class=None, tier=None, cancel=None, account_guard=None):
+    def snapshot(self, mode='random', vehicle=None, primary=None, period=None, map_id=None, nation=None, vehicle_class=None, tier=None, cancel=None, account_guard=None, remember=None, trend_page=1):
         import json
+        filters = (mode, vehicle, primary, period, map_id, nation, vehicle_class, tier)
+        if remember:
+            import time
+            with self.player.lock, self.player.connect(write=True) as db:
+                ident=self.preferences._identity(db)[0]
+                if ident and tuple(remember)==ident:
+                    previous=db.execute("SELECT payload FROM records WHERE region=? AND account=? AND kind='preferences' AND key='performance_filters'",ident).fetchone()
+                    encoded=json.dumps(filters)
+                    if not previous or previous[0]!=encoded:
+                        db.execute('UPDATE accounts SET revision=revision+1 WHERE region=? AND account=?',ident)
+                        revision=db.execute('SELECT revision FROM accounts WHERE region=? AND account=?',ident).fetchone()[0]
+                        db.execute("INSERT OR REPLACE INTO records VALUES(?,?,?,?,?,?,?,?)",(*ident,'preferences','performance_filters',revision,'verified',time.time(),encoded))
         with self.player.connect() as db:
             db.execute('BEGIN')
             account = self.preferences._identity(db)[0]
             if not account or (account_guard and tuple(account_guard) != account):
                 return dict(account=None, count=0, rows=[], stats={}, assessment=None, groups={})
+            pref = db.execute("SELECT payload FROM records WHERE region=? AND account=? AND kind='preferences' AND key='performance_filters'",account).fetchone()
+            saved = json.loads(pref[0]) if pref else ['random',None,None,None,None,None,None,None]
             metadata = {}
             garage_records = dict(db.execute("SELECT key,payload FROM records WHERE region=? AND account=? AND kind='garage' AND key IN ('inventory','configurations')",account))
-            from .garage import CLASSES, NATIONS
+            from .garage import CLASSES, NATIONS, config_row
             configs = {r.get('inventory_id'):r for r in json.loads(garage_records.get('configurations','[]')) if isinstance(r,dict)}
             for item in json.loads(garage_records.get('inventory','[]')):
                 if not isinstance(item,dict):
@@ -130,7 +165,7 @@ class BattlePerformance:
                 nation_id=item.get('nation_id')
                 conf=configs.get(item.get('inventory_id'),{})
                 metadata[str(item.get('tank_id'))] = (NATIONS[nation_id] if type(nation_id) is int and 0<=nation_id<len(NATIONS) else None,
-                                                     CLASSES.get(conf.get('type')), item.get('tier'))
+                                                     CLASSES.get(config_row(conf,item.get('inventory_id'),item.get('tank_id')).get('type')), item.get('tier'))
             if vehicle == '@selected':
                 selection = db.execute("SELECT payload FROM records WHERE region=? AND account=? AND kind='garage' AND key='selected' AND quality='verified'",account).fetchone()
                 vehicle = str(json.loads(selection[0]).get('tank_id')) if selection else '@unavailable'
@@ -152,7 +187,7 @@ class BattlePerformance:
                 with self.lock:
                     self.cached = key, rows
                     self.queries.clear()
-        query = (key, mode, vehicle, primary, period, map_id, nation, vehicle_class, tier, tuple(sorted(metadata.items())))
+        query = (key, mode, vehicle, primary, period, map_id, nation, vehicle_class, tier, tuple(sorted(metadata.items())),tuple(saved),trend_page)
         with self.lock:
             if query in self.queries:
                 return self.queries[query]
@@ -163,7 +198,7 @@ class BattlePerformance:
                     all(v is None or v == actual for v,actual in zip((nation,vehicle_class,tier), metadata.get(r['vehicle'],(None,None,None))))]
         visible = selected[:period]
         groups = {}
-        for field in ('mode','vehicle','primary','map'):
+        for field in ('mode','vehicle','primary','map','team'):
             groups[field] = dict(Counter(r.get(field) for r in visible))
         result = dict(account=account, count=len(visible), rows=visible, groups=groups,
                     vehicles=sorted({r['vehicle'] for r in rows if r['vehicle']}),
@@ -174,13 +209,28 @@ class BattlePerformance:
         for i,field in enumerate(('nation','vehicle_class','tier')):
             result[field] = sorted({v[i] for v in metadata.values() if v[i] is not None})
             groups[field] = dict(Counter(metadata.get(r['vehicle'],(None,None,None))[i] for r in visible))
+        result['breakdown'] = {}
+        buckets = defaultdict(list)
+        for r in selected:
+            if r['vehicle'] and r['primary'] in PROFILES:
+                buckets[(r['vehicle'],r['primary'])].append(r)
+        for (tank,style),items in buckets.items():
+            if cancel and cancel.is_set():
+                return None
+            comparison=assessment(items,tank,style,mode)
+            result['breakdown'][(tank,style)] = (len(items),comparison['index'] if comparison else None)
+        result['recent_stats']=statistics(dated_rows[:20]) if (dated_rows:=[r for r in selected if r['date']]) and mode!='all' else {}
+        result['quality']=dict(Counter(r['quality'] for r in visible))
         result['mode_stats'] = {k:statistics([r for r in visible if r['mode']==k])
                                 for k in groups['mode']} if mode == 'all' else {}
+        result['saved_filters'] = saved
         result['maturity'] = maturity(len(selected))
         dated = [r for r in selected if r['date']]
+        result['dated_count']=min(period or len(dated),len(dated))
+        start=max(0,trend_page-1)*100
         trend = []
         if mode != 'all':
-            for offset in range(min(period or len(dated),len(dated),100)):
+            for offset in range(start,min(result['dated_count'],start+100)):
                 if cancel and cancel.is_set():
                     return None
                 recent = dated[offset:offset+20]

@@ -1,7 +1,10 @@
 name: Alpha Windows test and build
-# Approved A-v0.4.1 hotfix; publish only after regression and upgrade tests.
+# Approved A-v0.4.1 release; publish only after regression and upgrade tests.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/alpha-windows-build.yml']
 concurrency:
   group: alpha-release
   cancel-in-progress: true
@@ -75,6 +78,11 @@ jobs:
         env:
           QT_QPA_PLATFORM: windows
         run: python -m unittest discover -s tests -p test_playstyles_ui.py -v
+      - name: Native Windows Battle Performance history and filters
+        timeout-minutes: 4
+        env:
+          QT_QPA_PLATFORM: windows
+        run: python -m unittest discover -s tests -p test_battle_performance_ui.py -v
       - name: Source GUI startup and navigation
         shell: pwsh
         run: |
@@ -180,7 +188,7 @@ jobs:
         with:
           name: WoTQuartermaster-alpha-test-build
           path: dist
-      - name: Verify and publish tested hotfix
+      - name: Verify and publish tested release
         shell: bash
         run: |
           set -euo pipefail
