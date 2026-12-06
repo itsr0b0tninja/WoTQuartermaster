@@ -115,6 +115,9 @@ class PlaystylesPage(QWidget):
         row=QHBoxLayout();self.search=QLineEdit();self.search.setPlaceholderText('Filter vehicle names');row.addWidget(self.search);self.refresh_button=QPushButton('Refresh suitability');self.refresh_button.clicked.connect(self.invalidate);row.addWidget(self.refresh_button);layout.addLayout(row)
         self.table=table(['Vehicle','Tier','Stock suitability','Potential suitability','Coverage']);self.table.setColumnWidth(0,240);self.table.setColumnWidth(1,65);layout.addWidget(self.table,2)
         self.current=label();layout.addWidget(self.current);self.recent=label();layout.addWidget(self.recent);self.note=label();layout.addWidget(self.note)
+        from .battle_performance import PerformanceSummary
+        self.performance=PerformanceSummary(lambda **kw:ctx.data_task('style_performance','core_data_battle_performance',**kw))
+        layout.addWidget(self.performance)
         self.search.textChanged.connect(self.render);self.timer=QTimer(self);self.timer.setInterval(250);self.timer.timeout.connect(ctx.guard(self.tick));self.timer.start();ctx.debug('PLAYSTYLES_PAGE_READY','Playstyles page ready')
     def invalidate(self,*_):
         # Refresh never queues another in-flight job. It asks for an input
@@ -131,6 +134,7 @@ class PlaystylesPage(QWidget):
     def key(result):return result.get('reference'),result.get('account_key')
     def tick(self):
         s=self.selector.refresh() or {};c=s.get('choice') or {};primary=c.get('primary');account=s.get('account');p=self.defs['profiles'].get(primary,{})
+        self.performance.select(account if primary else None,primary=primary)
         labels={'damage':'Damage','radio':'Spotting assist','track':'Tracking assist','life_fraction':'Survival time','spotted':'Enemies spotted','kills':'Kills','accuracy':'Accuracy','blocked':'Blocked damage','trade':'Damage exchange','stun':'Stun assist'}
         weights='Performance weights: '+', '.join(f'{labels.get(k,k)} {v}%' for k,v in p.get('performance',{}).items()) if p else ''
         recent='Recent battle intents: '+(' · '.join(self.defs['profiles'].get(r.get('primary'),{}).get('name','Unclassified') for r in s.get('recent',[])) or 'No recorded battles')

@@ -1,5 +1,5 @@
 name: Alpha Windows test and build
-# Approved A-v0.4.0.1 hotfix; publish only after regression and upgrade tests.
+# Approved A-v0.4.1 hotfix; publish only after regression and upgrade tests.
 on:
   workflow_dispatch:
 concurrency:
@@ -86,13 +86,13 @@ jobs:
           if (!(Get-ChildItem "$root/backups/automatic" -Filter *.zip)) { throw 'Initial source backup missing' }
       - name: Compile portable executable
         timeout-minutes: 8
-        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster --hidden-import html --add-data "connector/wot_companion_connector.wotmod;connector" alpha_main.py
+        run: python -m PyInstaller --noconfirm --clean --onefile --windowed --name WoTQuartermaster --hidden-import html --hidden-import src.ui.battle_performance --add-data "connector/wot_companion_connector.wotmod;connector" alpha_main.py
       - name: Package independent official modules
         shell: pwsh
         run: |
-          python -c "from pathlib import Path; from src.core.modules import make_package,Package; pairs=[('garage','Garage','0.1.5'),('crew','Crew','0.1.1'),('inventory','Inventory','0.1.2'),('research','Research','0.1.1'),('playstyles','Playstyles','0.1.1')]; [(Path('dist')/(mid+'.qmodule')).write_bytes(make_package(mid,name,Path('modules',mid,mid+'.py').read_text(encoding='utf-8'),release=version,min_core='0.4.0',max_core='0.4.3')) for mid,name,version in pairs]; assert all(Package.parse((Path('dist')/(mid+'.qmodule')).read_bytes()).version==version for mid,name,version in pairs)"
+          python -c "from pathlib import Path; from src.core.modules import make_package,Package; pairs=[('garage','Garage','0.1.6'),('crew','Crew','0.1.1'),('inventory','Inventory','0.1.2'),('research','Research','0.1.1'),('playstyles','Playstyles','0.1.2'),('battle_performance','Battle Performance','0.1.0')]; [(Path('dist')/(mid+'.qmodule')).write_bytes(make_package(mid,name,Path('modules',mid,mid+'.py').read_text(encoding='utf-8'),release=version,min_core=('0.4.1' if mid in ('garage','playstyles','battle_performance') else '0.4.0'),max_core='0.4.3')) for mid,name,version in pairs]; assert all(Package.parse((Path('dist')/(mid+'.qmodule')).read_bytes()).version==version for mid,name,version in pairs)"
           if ($LASTEXITCODE -ne 0) { throw 'Module package failed' }
-          foreach ($asset in @('garage.qmodule','crew.qmodule','inventory.qmodule','research.qmodule','playstyles.qmodule')) {
+          foreach ($asset in @('garage.qmodule','crew.qmodule','inventory.qmodule','research.qmodule','playstyles.qmodule','battle_performance.qmodule')) {
             $hash = (Get-FileHash -Algorithm SHA256 "dist/$asset").Hash.ToLower()
             "$hash  $asset" | Set-Content -Encoding ascii "dist/$asset.sha256"
           }
@@ -131,18 +131,18 @@ jobs:
         run: |
           $old = Join-Path $env:RUNNER_TEMP 'qm-alpha-040-baseline'
           $oldsrc = Join-Path $env:RUNNER_TEMP 'qm-alpha-040-source'
-          gh release download A-v0.4.0 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -p garage.qmodule -p crew.qmodule -p inventory.qmodule -p research.qmodule -p playstyles.qmodule -D "$old"
+          gh release download A-v0.4.0.1 -R itsr0b0tninja/WoTQuartermaster -p WoTQuartermaster.exe -p garage.qmodule -p crew.qmodule -p inventory.qmodule -p research.qmodule -p playstyles.qmodule -D "$old"
           if ($LASTEXITCODE -ne 0) { throw 'Baseline release unavailable' }
-          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne 'e06dbf871318a84616600c15a277c6746426410be6330b9dad39e9edcfcc8fcd') { throw 'WoTQuartermaster.exe baseline hash mismatch' }
+          if ((Get-FileHash "$old/WoTQuartermaster.exe" -Algorithm SHA256).Hash.ToLower() -ne '9f9b86a74ff43a2d2065aa2495b4efeff3531f8cba75f28564cccf51bc108887') { throw 'WoTQuartermaster.exe baseline hash mismatch' }
           if ((Get-FileHash "$old/garage.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '1722bab789dc22499ccc3d72b8b086abf5bd09a0262e1c16468a754cbd657034') { throw 'garage.qmodule baseline hash mismatch' }
           if ((Get-FileHash "$old/crew.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '824672311413947a086f9ce5e2a480c5418826964cb1600802ac2554d5cd75e8') { throw 'crew.qmodule baseline hash mismatch' }
           if ((Get-FileHash "$old/inventory.qmodule" -Algorithm SHA256).Hash.ToLower() -ne 'df6c57df454ca916979422f61b88c352e7c00d7163292eea8dffac5616de6a0d') { throw 'inventory.qmodule baseline hash mismatch' }
           if ((Get-FileHash "$old/research.qmodule" -Algorithm SHA256).Hash.ToLower() -ne 'f357f4f2d94c605203f51e52eb557d6b85adad21e103d635875563b620a1b49b') { throw 'research.qmodule baseline hash mismatch' }
-          if ((Get-FileHash "$old/playstyles.qmodule" -Algorithm SHA256).Hash.ToLower() -ne 'facfabbd14854e235dba222b81a56be95e54aa1e2c2d238f980e55eb473ebf65') { throw 'playstyles.qmodule baseline hash mismatch' }
-          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" 2ee378ec6f5f85ad6a7351dffb6773a8e7916dae
+          if ((Get-FileHash "$old/playstyles.qmodule" -Algorithm SHA256).Hash.ToLower() -ne '9029d9667ece9470f026b336dcf256ec280886e24900594995124a3ede965adc') { throw 'playstyles.qmodule baseline hash mismatch' }
+          git archive --format=zip -o "$env:RUNNER_TEMP/qm-old-source.zip" 6aa4942d1a7155dc48a9f9ff667bfac67532f3c0
           if ($LASTEXITCODE -ne 0) { throw 'Baseline source unavailable' }
           Expand-Archive "$env:RUNNER_TEMP/qm-old-source.zip" "$oldsrc"
-          python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc" "$old/garage.qmodule" "$old/research.qmodule" "$old/inventory.qmodule" "$old/crew.qmodule" "$old/playstyles.qmodule" "$PWD/dist/garage.qmodule" "$PWD/dist/research.qmodule" "$PWD/dist/inventory.qmodule" "$PWD/dist/crew.qmodule" "$PWD/dist/playstyles.qmodule"
+          python tests/compiled_core_upgrade.py "$old/WoTQuartermaster.exe" "$PWD/dist/WoTQuartermaster.exe" "$oldsrc" "$old/garage.qmodule" "$old/research.qmodule" "$old/inventory.qmodule" "$old/crew.qmodule" "$old/playstyles.qmodule" "$PWD/dist/garage.qmodule" "$PWD/dist/research.qmodule" "$PWD/dist/inventory.qmodule" "$PWD/dist/crew.qmodule" "$PWD/dist/playstyles.qmodule" "$PWD/dist/battle_performance.qmodule"
           if ($LASTEXITCODE -ne 0) { throw 'Compiled cross-version upgrade failed' }
       - uses: actions/upload-artifact@v4
         with:
@@ -161,6 +161,8 @@ jobs:
             dist/research.qmodule.sha256
             dist/playstyles.qmodule
             dist/playstyles.qmodule.sha256
+            dist/battle_performance.qmodule
+            dist/battle_performance.qmodule.sha256
           if-no-files-found: error
 
   publish:
@@ -182,38 +184,40 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag=A-v0.4.0.1
+          tag=A-v0.4.1
           git fetch origin main
           test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
           grep -Fx "VERSION = '$tag'" src/core/foundation.py
-          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule; do
+          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule battle_performance.qmodule; do
             (cd dist && tr -d '\r' < "$asset.sha256" | sha256sum -c -)
           done
-          jq -e '.components.desktop.version=="A-v0.4.0" and .components.desktop.sha256=="e06dbf871318a84616600c15a277c6746426410be6330b9dad39e9edcfcc8fcd"' components.json
+          jq -e '.components.desktop.version=="A-v0.4.0.1" and .components.desktop.sha256=="9f9b86a74ff43a2d2065aa2495b4efeff3531f8cba75f28564cccf51bc108887"' components.json
           python - <<'PY'
           import json,hashlib,pathlib
           m=json.loads(pathlib.Path('components.json').read_text())['components']
-          for mid in ('garage','crew','inventory','research'):
+          for mid in ('crew','inventory','research'):
               entry=m['module:'+mid];raw=(pathlib.Path('dist')/entry['asset']).read_bytes()
               assert len(raw)==entry['size'] and hashlib.sha256(raw).hexdigest()==entry['sha256'],mid
           PY
           if gh release view "$tag" >/dev/null 2>&1; then echo 'Release exists; refusing overwrite'; exit 1; fi
-          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 dist/garage.qmodule dist/garage.qmodule.sha256 dist/crew.qmodule dist/crew.qmodule.sha256 dist/inventory.qmodule dist/inventory.qmodule.sha256 dist/research.qmodule dist/research.qmodule.sha256 dist/playstyles.qmodule dist/playstyles.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Playstyles performance hotfix" --notes 'Persistent five-profile suitability cache, background calculation, coalesced refresh, incremental Garage-style tables, responsive selectors. Scoring and battle intent unchanged. Connector 0.1.12 unchanged; no reinstall. Close WoT, use Update All, restart. Live acceptance pending. No private data distributed.' --prerelease --latest=false
+          gh release create "$tag" dist/WoTQuartermaster.exe dist/WoTQuartermaster.exe.sha256 dist/garage.qmodule dist/garage.qmodule.sha256 dist/crew.qmodule dist/crew.qmodule.sha256 dist/inventory.qmodule dist/inventory.qmodule.sha256 dist/research.qmodule dist/research.qmodule.sha256 dist/playstyles.qmodule dist/playstyles.qmodule.sha256 dist/battle_performance.qmodule dist/battle_performance.qmodule.sha256 --repo itsr0b0tninja/WoTQuartermaster --target "$GITHUB_SHA" --title "$tag — Battle Performance" --notes 'Battle history, combined Random Battles and personal performance comparisons. Connector 0.1.12 unchanged; no reinstall. Close WoT, use Update All, restart. Live acceptance pending. No private data distributed.' --prerelease --latest=false
           git fetch origin "refs/tags/$tag:refs/tags/$tag"
           test "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/verified-release"
-          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule; do
+          for asset in WoTQuartermaster.exe garage.qmodule crew.qmodule inventory.qmodule research.qmodule playstyles.qmodule battle_performance.qmodule; do
             gh release download "$tag" --repo itsr0b0tninja/WoTQuartermaster --pattern "$asset" --dir "$RUNNER_TEMP/verified-release"
             cmp "dist/$asset" "$RUNNER_TEMP/verified-release/$asset"
           done
           python - <<'PY'
           import json,hashlib,pathlib
-          p=pathlib.Path('components.json');m=json.loads(p.read_text());tag='A-v0.4.0.1'
+          p=pathlib.Path('components.json');m=json.loads(p.read_text());tag='A-v0.4.1'
           def entry(asset,version,lo,hi):
               raw=(pathlib.Path('dist')/asset).read_bytes()
-              return dict(version=version,asset=asset,release=tag,url='https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/'+tag+'/'+asset,size=len(raw),sha256=hashlib.sha256(raw).hexdigest(),min_core=lo,max_core=hi,player_schema=1,notes='Playstyles performance hotfix; live acceptance pending.')
+              return dict(version=version,asset=asset,release=tag,url='https://github.com/itsr0b0tninja/WoTQuartermaster/releases/download/'+tag+'/'+asset,size=len(raw),sha256=hashlib.sha256(raw).hexdigest(),min_core=lo,max_core=hi,player_schema=1,notes='Battle Performance; live acceptance pending.')
           m['components']['desktop']=entry('WoTQuartermaster.exe',tag,'A-v0.3.3',tag)
-          m['components']['module:playstyles']=entry('playstyles.qmodule','0.1.1',tag,'A-v0.4.3')
+          m['components']['module:playstyles']=entry('playstyles.qmodule','0.1.2',tag,'A-v0.4.3')
+          m['components']['module:garage']=entry('garage.qmodule','0.1.6',tag,'A-v0.4.3')
+          m['components']['module:battle_performance']=entry('battle_performance.qmodule','0.1.0',tag,'A-v0.4.3')
           p.write_text(json.dumps(m,indent=2)+'\n')
           from src.core.updater import parse_manifest
           parse_manifest(p.read_bytes())
@@ -221,7 +225,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add components.json
-          git commit -m 'Advertise verified A-v0.4.0.1 release'
+          git commit -m 'Advertise verified A-v0.4.1 release'
           git push origin HEAD:main
           git fetch origin main
           test "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)"

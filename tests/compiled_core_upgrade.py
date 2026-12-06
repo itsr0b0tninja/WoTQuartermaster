@@ -1,4 +1,4 @@
-"""Verify actual A-v0.4.0 helper updating to separately compiled A-v0.4.0.1.
+"""Verify actual A-v0.4.0.1 helper updating to separately compiled A-v0.4.1.
 Synthetic catalogue and account; no private data, no game files.
 """
 import gzip,json,shutil,sqlite3,subprocess,sys,tempfile,threading,time,zipfile
@@ -15,8 +15,8 @@ from src.core.diagnostics import Diagnostics
 from src.core.backups import Backups
 from src.core.qmpack import Catalogue,canonical,digest
 from test_database import fixture
-assert VERSION=='A-v0.4.0'
-NEXT='A-v0.4.0.1'
+assert VERSION=='A-v0.4.0.1'
+NEXT='A-v0.4.1'
 
 def main():
     root=Paths(Path(tempfile.mkdtemp(prefix='qm-core-ci-'))/'portable').prepare().root
@@ -45,7 +45,7 @@ def main():
     ModuleStore(root).install(old_inventory.raw,approved_digest=old_inventory.digest,allow_third_party=True)
     old_research=Package.parse(previous_research.read_bytes());assert old_research.version=='0.1.1'
     ModuleStore(root).install(old_research.raw,approved_digest=old_research.digest,allow_third_party=True)
-    old_playstyles=Package.parse(previous_playstyles.read_bytes());assert old_playstyles.version=='0.1.0'
+    old_playstyles=Package.parse(previous_playstyles.read_bytes());assert old_playstyles.version=='0.1.1'
     ModuleStore(root).install(old_playstyles.raw,approved_digest=old_playstyles.digest,allow_third_party=True)
     u.save_json(root/u.TRUST,{'garage':old.digest,'crew':old_crew.digest,'inventory':old_inventory.digest,'research':old_research.digest,'playstyles':old_playstyles.digest})
     log=Diagnostics(root/'logs')
@@ -55,12 +55,12 @@ def main():
         db.observe_battle(a,'classified',dict(digest='1'*64,quality='complete',observed_at=1,mode='random_unverified',data={'personal':{}}),intent={'primary':'scout','profile_version':1})
         backups=Backups(root,db,log,cat)
         e=dict(version=NEXT,asset=u.EXE,release=NEXT,url=u.RELEASE+NEXT+'/'+u.EXE,**u.fingerprint(new_exe),min_core=VERSION,max_core=NEXT,player_schema=1,notes='Core updater acceptance test')
-        pairs={'garage':(garage_asset,'0.1.5'),'research':(research_asset,'0.1.1'),'inventory':(inventory_asset,'0.1.2'),'crew':(crew_asset,'0.1.1'),'playstyles':(playstyles_asset,'0.1.1')}
+        pairs={'battle_performance':(Path(sys.argv[14]).resolve(),'0.1.0'),'garage':(garage_asset,'0.1.6'),'research':(research_asset,'0.1.1'),'inventory':(inventory_asset,'0.1.2'),'crew':(crew_asset,'0.1.1'),'playstyles':(playstyles_asset,'0.1.2')}
         entries={mid:dict(version=ver,asset=mid+'.qmodule',release=NEXT,url=u.RELEASE+NEXT+'/'+mid+'.qmodule',**u.fingerprint(path),min_core=NEXT,max_core='A-v0.4.3',player_schema=1,notes='Compatibility and Playstyles') for mid,(path,ver) in pairs.items()}
         manifest=u.parse_manifest(json.dumps(dict(schema=2,components={'desktop':e,**{'module:'+mid:entry for mid,entry in entries.items()}})).encode())
         assets={u.EXE:new_exe,**{mid+'.qmodule':path for mid,(path,ver) in pairs.items()}}
         with patch.object(u,'download',side_effect=lambda entry,dest,c:shutil.copy2(assets[entry['asset']],dest)):
-            token=u.prepare(root,backups,manifest,['desktop','module:playstyles'],threading.Event())
+            token=u.prepare(root,backups,manifest,['desktop','module:garage','module:playstyles','module:battle_performance'],threading.Event())
         tx=u.transaction(root,token)
         obsolete=u.transaction(root,'1'*32);shutil.copytree(tx,obsolete);u.set_phase(obsolete,'committed');u.save_json(obsolete/'plan.json',{'old_test_plan':True})
         unfinished=u.transaction(root,'2'*32);shutil.copytree(tx,unfinished)
@@ -102,7 +102,7 @@ def main():
         # The updater harness deliberately imports the OLD Settings class.
         # Read the upgraded installation with the NEW class in an isolated process.
         subprocess.run([sys.executable,'-I','-c',
-                        "import sys; sys.path.insert(0,sys.argv[1]); from src.core.foundation import Settings,VERSION; assert VERSION=='A-v0.4.0.1'; assert not Settings(sys.argv[2]).flag('include_free_xp')",
+                        "import sys; sys.path.insert(0,sys.argv[1]); from src.core.foundation import Settings,VERSION; assert VERSION=='A-v0.4.1'; assert not Settings(sys.argv[2]).flag('include_free_xp')",
                         str(Path(__file__).resolve().parents[1]),str(root)],check=True,timeout=15)
         reopened=Catalogue(root);assert reopened.load()['revision']=='test';assert reopened.sha!=original_digest
         assert reopened.pack.lookup('qm_local_definition',['scripts.pkg/'+name])[0]['sha256']==digest(new)

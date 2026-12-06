@@ -96,16 +96,21 @@ class GaragePage(QWidget):
         for service,title in (('inventory_equipment_view','Equipment'),('inventory_ammunition_view','Ammunition'),('inventory_consumables_view','Consumables'),('research_vehicle_view','Research')):
             view=ctx.optional_view(service)
             if isinstance(view,QWidget):self.inventory_views.append(view);self.tabs.addTab(view,title)
+        self.performance=ctx.optional_view('battle_performance_summary')
+        if self.performance is not None:self.tabs.addTab(self.performance,'Performance')
         r.addWidget(self.tabs,1);split.addWidget(right);split.setStretchFactor(1,1);split.setSizes([210,740]);outer.addWidget(split,1)
         self.vehicles.currentItemChanged.connect(ctx.guard(self.manual_pick));self.search.textChanged.connect(ctx.guard(self.render_list))
         for c in (self.nation,self.tier,self.kind,self.status,self.sort_by,self.sort_order):c.currentIndexChanged.connect(ctx.guard(self.render_list))
         self.timer=QTimer(self);self.timer.setInterval(75);self.timer.timeout.connect(ctx.guard(self.tick));self.timer.start()
     def sync_crew(self):
+        row=self.selected_row()
+        if self.performance is not None:self.performance.select(self.account if row else None,str(row['tank_id']) if row else None)
         if self.crew_view is not None:self.crew_view.set_vehicle(self.account,self.inspected)
         for view in self.inventory_views:view.set_vehicle(self.account,self.inspected)
     def clear_detail(self):
         self.detail=None;self.detail_token=None;self.title.setText('Select a vehicle');self.description.clear();self.resources.clear();self.detail_note.clear();self.image.clear();self.image.setText('Vehicle image unavailable');fill(self.stats,[]);fill(self.modules,[])
     def context_changed(self,account=None):
+        if self.performance is not None:self.performance.select(None)
         # In-flight results from an old account cannot repaint the page.
         self.epoch+=1;self.next_snapshot=0;self.detail_cache.clear();self.cancel_obsolete(all_jobs=True)
         if self.crew_view is not None:self.crew_view.set_vehicle(None,None)

@@ -36,6 +36,7 @@ class Window(QMainWindow,UpdatePage):
         from .playstyles import PreferenceController
         self.runtime.playstyle_ui=PreferenceController(self.data.playstyles,tasks,events,log)
         self.data.suitability.activity=lambda:self.connector.state
+        self.data.battle_performance.defer=lambda:self.connector.state in ("Outside garage","Starting","Waiting for account synchronisation")
         self.backups=Backups(paths.root,self.data.player,log,self.data.catalogue); self.backup_job=None; self.backup_action=''; self.backup_rows=[]; self.backup_scanned=False; self.backup_retry=0; self.backup_next_scan=0; self.backup_error=False; self.restore_prompt_shown=False
         self.setWindowTitle('WoTQuartermaster · '+VERSION); self.resize(1160,760); self.setMinimumSize(720,480); self.setStyleSheet(STYLE)
         # This is a user-launched main window. On Windows, WA_ShowWithoutActivating
@@ -100,6 +101,13 @@ class Window(QMainWindow,UpdatePage):
         from src.core.playstyles import definitions
         self.playstyle_selector=Selector(definitions(),self.runtime.playstyle_ui)
         l.addWidget(self.playstyle_selector)
+        from .battle_performance import PerformanceSummary
+        self.overview_performance=PerformanceSummary(lambda **kw:self.tasks.submit('overview-battle-performance',
+            lambda cancel:self.data.battle_performance.snapshot(cancel=cancel,**kw),priority=35))
+        l.addWidget(self.overview_performance)
+        perf=QPushButton('Open Battle Performance')
+        perf.clicked.connect(lambda:self.navigate('Performance'))
+        l.addWidget(perf)
         l.addWidget(label('Application health','heading')); self.health_label=label('Measuring…'); l.addWidget(self.health_label)
         self.module_health=label(self.runtime.summary(),'muted'); l.addWidget(self.module_health)
         self.db_health=label('Database: checking…','muted'); l.addWidget(self.db_health)
@@ -413,6 +421,8 @@ class Window(QMainWindow,UpdatePage):
             if b.get('problem'):msg+='\nBattle collection issue: '+b['problem']
             for row in b.get('recent',[]):
                 msg+='\n'+row['mode']+' | Credits: '+str(row['credits'] if row['credits'] is not None else '—')+' | XP: '+str(row['xp'] if row['xp'] is not None else '—')+' | '+row['quality']+' | '+str(row['revisions'])+' revision(s)'
+        if 'modes' in b:
+            msg+='\nCombined Random Battles: '+str(sum(b['modes'].get(k,0) for k in ('random_pvp','ai_or_mixed')))
         self.battle_summary_label.setText(msg)
         self.account_label.setText('Account connected ('+s['region'].upper()+')' if 'region' in s else 'No live account connected')
         balances=s.get('balances',{})
@@ -681,6 +691,8 @@ class Window(QMainWindow,UpdatePage):
                 except OSError as e:self.log.error('Core','REPORT_FAILED','Report export failed',exception=e); QMessageBox.warning(self,'Report failed',str(e))
     def refresh(self):
         self.log.expire_trace(); self.poll_log_jobs(); self.refresh_database(); self.refresh_backups(); self.refresh_updates(); self.refresh_connector(); self.refresh_reference(); self.playstyle_selector.refresh()
+        choice=self.runtime.playstyle_ui.state
+        self.overview_performance.select(choice.get('account'), '@selected', (choice.get('choice') or {}).get('primary'))
         self.module_health.setText(self.runtime.summary())
         self.refresh_modules()
         for name in self.module_widgets.copy():self.ensure_module_page(name)
