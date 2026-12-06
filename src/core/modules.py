@@ -245,13 +245,13 @@ class Context:
     def data_task(self,key,service,*args,**kwargs):
         """Approved read-only data services run on the shared worker queue."""
         self.runtime.require_main();self.runtime.require_active(self.package.id)
-        if service not in ('core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference','core_data_inventory_snapshot','core_data_inventory_reference','core_data_inventory_fit','core_data_research_snapshot','core_data_research_path','core_data_research_image','core_data_suitability_probe','core_data_suitability_snapshot','core_data_suitability_assess','core_data_suitability_progression'):raise ValueError('Unsupported worker data service')
+        if service not in ('core_data_battle_performance','core_data_garage_snapshot','core_data_garage_detail','core_data_crew_snapshot','core_data_crew_reference','core_data_inventory_snapshot','core_data_inventory_reference','core_data_inventory_fit','core_data_research_snapshot','core_data_research_path','core_data_research_image','core_data_suitability_probe','core_data_suitability_snapshot','core_data_suitability_assess','core_data_suitability_progression'):raise ValueError('Unsupported worker data service')
         import sqlite3
         def read(cancel):
             if cancel.is_set():return None
             try:
                 if self.runtime.data is None:return {'error':'Data unavailable'}
-                if service in ('core_data_research_snapshot','core_data_research_path','core_data_suitability_probe','core_data_suitability_snapshot','core_data_suitability_assess','core_data_suitability_progression'):return self.runtime.data.read_service(service,*args,cancel=cancel,**kwargs)
+                if service in ('core_data_battle_performance','core_data_research_snapshot','core_data_research_path','core_data_suitability_probe','core_data_suitability_snapshot','core_data_suitability_assess','core_data_suitability_progression'):return self.runtime.data.read_service(service,*args,cancel=cancel,**kwargs)
                 return self.runtime.data.read_service(service,*args,**kwargs)
             except (ValueError,OSError,RuntimeError,sqlite3.Error) as exc:
                 self.debug('DATA_READ_UNAVAILABLE','Requested shared data unavailable: '+type(exc).__name__)

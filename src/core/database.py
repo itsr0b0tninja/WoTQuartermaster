@@ -240,6 +240,8 @@ class DataServices:
         from .playstyles import PlaystyleData
         from .suitability import SuitabilityData
         self.playstyles=PlaystyleData(root,self.player,self.log)
+        from .battle_performance import BattlePerformance
+        self.battle_performance=BattlePerformance(self.player,self.playstyles)
         self.suitability=SuitabilityData(self.catalogue,self.reconciler,self.garage)
         self.player_summary=self.player.status()
         if self.player.error:log.error('Database','PLAYER_DB_FAILED','Player database unavailable; original preserved')
@@ -286,6 +288,7 @@ class DataServices:
         return result
     def read_service(self,name,*args,**kw):
         # No arbitrary SQL or caller-selected account. Absent data stays absent.
+        if name=='core_data_battle_performance':return self.battle_performance.snapshot(*args,**kw)
         if name=='core_data_playstyle_definitions':
             from .playstyles import definitions
             return definitions()
